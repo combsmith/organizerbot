@@ -5,33 +5,54 @@ _Free automations for Gmail™, Google Calendar™ and Google Drive™ that run 
 [![Contributing](https://img.shields.io/badge/contributions-welcome-brightgreen.svg)](https://github.com/combsmith/.github/blob/main/CONTRIBUTING.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-![googleappscripts](docs/assets/header.jpg)
+![OrganizerBot](docs/assets/header.jpg)
 
-A collection of personal productivity scripts built on Google Apps Script. These tools are designed to automate repetitive tasks across Gmail, Google Drive, and Google Docs, helping you reclaim your time and keep your digital workspace organized.
+A collection of personal and household productivity automations built on Google Apps Script (V8). These scripts automate repetitive tasks across Gmail, Google Calendar, Google Drive, Google Docs, and Google Sheets, helping you reclaim your time and keep your workspace organized.
 
-Open sourced under the MIT License to help others build their own automation workflows.
+Open sourced under the MIT License to help others build and customize their own automation workflows.
 
-> **Runs entirely in your own Google account.** Each script is two files you paste into a new Apps Script project — no add-on, no subscription, and no server of ours in between. [Install in 5 minutes ↓](#-getting-started)
+> **Runs entirely in your own Google account.** Deploy starter scripts from your browser or install any script directly via Apps Script / `clasp` — no add-on, no subscription, and no CombSmith server in between. [Install in 5 minutes ↓](#-getting-started)
 
 ## 📂 Script Catalog
 
-| Script Name                  | Description                                                                                                                                                                                                                                       | Documentation                                           |
-| :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------ |
-| **Gmail to Drive By Labels** | Automatically archives emails from specific Gmail labels into a Google Doc (text) and Google Drive Folder (attachments). Features robust text cleaning (removing quoted replies/legal footers) and smart content-based attachment de-duplication. | [View Readme](./src/gmail-to-drive-by-labels/README.md) |
-| **Calendar to Sheets**       | Syncs Google Calendar events into a Google Sheet, keeping rows up to date on changes and deletions.                                                                                                                                               | [View Readme](./src/calendar-to-sheets/README.md)       |
+| Script Name                  | Description                                                                                                                                                                                                                                                                      | Install Methods           | Entry Point / Trigger                                                                      | Documentation                                           |
+| :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------ | :----------------------------------------------------------------------------------------- | :------------------------------------------------------ |
+| **Gmail to Drive By Labels** | Automatically archives emails from specific Gmail labels into a Google Doc (text) and Google Drive folder (attachments), with quoted-reply/footer cleaning, thread deduplication, and SHA-256 attachment deduplication.                                                          | Browser deployer · Manual | `storeEmailsAndAttachments()` (hourly trigger via `setup()`)                               | [View Readme](./src/gmail-to-drive-by-labels/README.md) |
+| **Calendar to Sheets**       | Syncs Google Calendar events into a Google Sheet using incremental checkpoints, keeping rows up to date on changes and deletions.                                                                                                                                                | Browser deployer · Manual | `syncAllCalendarsToSheetsGAS()` (use `scheduledCalendarSync()` wrapper for triggers)       | [View Readme](./src/calendar-to-sheets/README.md)       |
+| **Calendar to Briefing Doc** | Generates a human-readable weekly (or every-N-days) calendar briefing across all accessible calendars with conflict warnings, calendar source labels, and email delivery.                                                                                                        | Browser deployer · Manual | `generateWeeklyBriefing()` (hourly trigger via `setup()`)                                  | [View Readme](./src/calendar-to-briefing-doc/README.md) |
+| **Gmail AI Classifier**      | Uses Gemini to classify Gmail messages into 7 canonical domain folders, creates native Gmail filters for high-confidence senders, extracts attachments into Drive taxonomy folders, logs summaries to GitHub notes, and runs a 2-year category retention engine and daily audit. | `clasp` · Manual          | `setupFiveMinuteTrigger()` (`processEmailsWithAiClassifier()`, retention, and daily audit) | [View Readme](./src/gmail-ai-classifier/README.md)      |
+| **Drive AI Ingester**        | Classifies documents in Google Drive with Gemini, files them into canonical domain folders using pluggable domain profiles (`domain-profiles.gs`), applies Drive metadata tags, and logs summaries to a GitHub notes repository.                                                 | `clasp` · Manual          | `setupFifteenMinuteDriveTrigger()`                                                         | [View Readme](./src/drive-ai-ingester/README.md)        |
+| **Gmail Retention Policy**   | Lightweight 2-stage taxonomy and retention engine that applies explicit `Retention/...` labels (`Retention/30-Days`, `Retention/90-Days`, `Retention/1-Year`, `Retention/Permanent`) for full visibility and manual override before purging.                                     | Manual · `clasp`          | `createHourlyTrigger()` (`runGmailRetentionAutomation()`)                                  | [View Readme](./src/gmail-retention-policy/README.md)   |
 
 ## 🚀 Getting Started
 
-### Option A — Copy-paste install (recommended)
+### Option A — Manual or `clasp` install (all 6 scripts)
 
-Takes about five minutes and needs nothing but a browser. The script runs under your own account, so the only permission prompt you see is Google's own one for your project.
+Works for every script in the catalog and runs entirely under your own Google account, so the only permission prompt you see is Google's own authorization dialog for your project.
 
-1. **Pick a script** from the catalog above and open its folder (e.g. [`src/gmail-to-drive-by-labels`](./src/gmail-to-drive-by-labels)).
+#### Runtime files to copy per script
+
+Only the top-level runtime files in each script folder are needed — nested `src/` and `tests/` directories are for local Node.js/Jest development only.
+
+| Script Folder                                                    | Runtime Files to Copy                                                                                 | Configuration                                                                                                                                                    |
+| :--------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`src/gmail-to-drive-by-labels`](./src/gmail-to-drive-by-labels) | `code.gs`, `config.gs`                                                                                | Edit `getProcessConfig()` in `config.gs`                                                                                                                         |
+| [`src/calendar-to-sheets`](./src/calendar-to-sheets)             | `code.gs`, `config.gs`                                                                                | Edit `SYNC_CONFIGS` in `config.gs`                                                                                                                               |
+| [`src/calendar-to-briefing-doc`](./src/calendar-to-briefing-doc) | `code.gs`, `config.gs`                                                                                | Edit `BRIEFING_CONFIGS` in `config.gs`                                                                                                                           |
+| [`src/gmail-ai-classifier`](./src/gmail-ai-classifier)           | `code.gs`, `config.gs`, `gitHubSync.gs`, `appsscript.json`                                            | Set Script Properties (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`, optional tuning keys — see script README)                        |
+| [`src/drive-ai-ingester`](./src/drive-ai-ingester)               | `code.gs`, `config.gs`, `gitHubSync.gs`, `domain-profiles.gs`, `appsscript.json`                      | Set Script Properties (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`, optional `DOMAIN_PROFILE` / Drive root keys — see script README) |
+| [`src/gmail-retention-policy`](./src/gmail-retention-policy)     | `code.gs`, `retention-logic.gs`, `config.js` (paste as `config.gs` in Apps Script), `appsscript.json` | Edit `getRetentionConfig()` in `config.gs`                                                                                                                       |
+
+#### Browser editor steps
+
+1. **Pick a script** from the catalog above and open its folder and `README.md`.
 2. **Create a project:** go to [script.google.com](https://script.google.com/) → **New project**.
-3. **Paste the code:** replace the default `Code.gs` with the contents of the script's `code.gs`. Add a second file named `config` (**+ → Script**) and paste in `config.gs`.
-4. **Configure:** edit the values in `config` (label names, Doc ID, folder ID, etc.) as described in that script's `README.md`.
-5. **Run once and authorise:** select the main function (e.g. `storeEmailsAndAttachments` or `syncAllCalendarsToSheetsGAS`) and click **Run**. Google asks you to approve access for your own project.
-6. **Schedule it:** open **Triggers** (clock icon) → **Add Trigger** → choose the main function and a time-driven interval, so it keeps running on its own.
+3. **Add the runtime files:** replace the default `Code.gs` with `code.gs`, then use **+ → Script** to add each remaining `.gs` file listed above (for `gmail-retention-policy`, paste `config.js` into a script file named `config`). For scripts with `appsscript.json`, enable **Project Settings → Show "appsscript.json" manifest file in editor** and replace its contents.
+4. **Configure:** update `config.gs` or add the required keys under **Project Settings → Script Properties**, following that script's `README.md`.
+5. **Run once and authorize:** select the script's entry-point or trigger-installer function from the dropdown and click **Run**. Google asks you to approve access for your own project.
+6. **Schedule it:**
+   - **Gmail AI Classifier**, **Drive AI Ingester**, and **Gmail Retention Policy** include self-installing trigger functions (`setupFiveMinuteTrigger()`, `setupFifteenMinuteDriveTrigger()`, and `createHourlyTrigger()`).
+   - **Gmail to Drive By Labels** and **Calendar to Briefing Doc**: open **Triggers** (clock icon) → **Add Trigger** → choose the main function (`storeEmailsAndAttachments` or `generateWeeklyBriefing`) and a time-driven interval.
 
    > **Calendar to Sheets:** do not schedule `syncAllCalendarsToSheetsGAS` directly. Time-driven triggers pass an event object as the first argument, which that function would read as a start date, so the sync would silently do nothing. Add this wrapper to your project and schedule `scheduledCalendarSync` instead:
    >
@@ -41,65 +62,130 @@ Takes about five minutes and needs nothing but a browser. The script runs under 
    > }
    > ```
 
-Only the `code.gs` and `config.gs` files in the script's root folder are needed — any nested `src/` or `tests/` folders within that script's directory are only for development.
+#### `clasp` install (optional, recommended for multi-file scripts)
+
+For scripts that include `appsscript.json` (such as `gmail-ai-classifier` and `drive-ai-ingester`), you can push from a separate directory using [`@google/clasp`](https://github.com/google/clasp). Both folders include a `.claspignore` that excludes tests and `src/index.js`:
+
+```sh
+mkdir -p ~/my-organizerbot-project && cd ~/my-organizerbot-project
+npx @google/clasp login
+npx @google/clasp create --type standalone --title "My Automation"
+cp <path-to-repo>/src/drive-ai-ingester/{code.gs,config.gs,gitHubSync.gs,domain-profiles.gs,appsscript.json} .
+npx @google/clasp push
+```
+
+See each script's `README.md` for its exact copy command and required Script Properties.
 
 ### Option B — Browser-based deployment (beta)
 
-The [deployment page](https://organizerbot.combsmith.com/deploy/) creates the project, uploads the code and writes `config.gs` for you, with dropdowns and Drive pickers for your labels, calendars, Docs and folders.
+The [deployment page](https://organizerbot.combsmith.com/deploy/) creates Apps Script projects, uploads code, and writes `config.gs` for you — with label/calendar dropdowns and Google Drive pickers. It currently supports the three starter scripts:
+
+- **Gmail to Drive By Labels**
+- **Calendar to Sheets**
+- **Calendar to Briefing Doc**
+
+Use Option A for **Gmail AI Classifier**, **Drive AI Ingester**, and **Gmail Retention Policy**.
 
 It signs in through a shared OAuth client. If Google shows an "unverified app" screen or refuses the sign-in, use Option A instead.
 
-The page is published as **OrganizerBot**. It runs only in your browser and never sends your Google data or sign-in token to CombSmith. [Homepage](https://combsmith.com/organizerbot/) · [Privacy policy](https://combsmith.com/organizerbot/privacy)
+The page is published as **OrganizerBot**. It runs only in your browser and never sends your Google data or sign-in token to CombSmith. Deployed project IDs are stored locally in your browser. [Homepage](https://combsmith.com/organizerbot/) · [Privacy policy](https://combsmith.com/organizerbot/privacy)
 
-1. **Open the deployment page** — use the hosted version at [organizerbot.combsmith.com/deploy/](https://organizerbot.combsmith.com/deploy/), or open `deploy/index.html` locally.
-2. **Sign in with Google** — authorise the page to create Apps Script projects and read your Gmail labels, calendars, and the Drive files you pick. Fork maintainers who want their own client ID: see the GCP setup section below.
-3. **Select a script and click Deploy** — the page fetches the latest source files from this repository and creates a new Apps Script project in your account. A direct link to the new project is shown on success.
-4. **Configure** — a **Configure** panel appears for each deployed script. Pick your resources, then click **Save Configuration** to write them to the project's `config.gs`.
-5. **Activate the schedule** — the deployer uploads a `setup` function but does not run it. Open the new project, select `setup` in the function dropdown, click **Run**, and approve the authorization prompt. This creates the hourly time-driven trigger; until you do, nothing runs automatically.
+#### One-time prerequisite
+
+Enable the **Google Apps Script API** in your Google account at [script.google.com/home/usersettings](https://script.google.com/home/usersettings) (otherwise deployment fails until it is turned on).
+
+#### Deployment steps
+
+1. **Open the deployment page** — visit [organizerbot.combsmith.com/deploy/](https://organizerbot.combsmith.com/deploy/), or serve `deploy/index.html` from an authorized origin.
+2. **Step 1 — Sign in with Google** — grant permission to create/update Apps Script projects, read your Gmail labels and calendars, pick Drive files, and read your email address for default briefing recipients. Fork maintainers who want their own client ID: see the GCP setup section below.
+3. **Step 2 — Choose scripts to deploy** — select one or more starter scripts and click **Deploy to my account**.
+   - Projects are created as `OrganizerBot – <Script Name>`.
+   - Existing deployments created with this app are auto-detected and shown with a **Deployed** or **Update available** badge (based on the `// @version` header in `code.gs`). In-place updates preserve your `config.gs`.
+   - Under `drive.file`, Drive only lists projects created with this app. If you deployed earlier in another browser or cleared storage, expand **Deployed earlier from another browser? Link an existing project** and paste the Project ID or `https://script.google.com/d/<ID>/edit` URL before deploying to avoid duplicates.
+4. **Step 3 — Configure your scripts** — click **Configure** on each deployed card:
+   - Use **+ New label** to create a Gmail trigger label and its `-archived` counterpart inline.
+   - Use the **Google Drive Picker** (supports My Drive and Shared Drives) to select Docs, folders, and spreadsheets.
+   - Choose calendars, recipients, frequency (`Weekly` or `Every N days`), day, and hour for **Calendar to Briefing Doc**.
+   - Click **Save Configuration** to write `config.gs` directly to your project. Each card also provides **Update** (when a newer version is available), **Delete**, and a direct **Open in Apps Script ↗** link.
+5. **Activate the schedule** — the deployer uploads a `setup.gs` file containing `setup()` but does not run it automatically. Open the new project, select `setup` in the function dropdown, click **Run**, and approve Google's authorization prompt. This creates the hourly time-driven trigger; until you run it, nothing runs automatically.
 
    > **Calendar to Sheets:** do not run `setup` as generated. It schedules `syncAllCalendarsToSheetsGAS` directly, which silently does nothing. First add the `scheduledCalendarSync` wrapper from Option A, change `HOURLY_TRIGGER_FN` in `setup.gs` to `'scheduledCalendarSync'`, then run `setup`.
 
-## ⚙️ One-Time GCP Setup (For Fork Maintainers)
+> **Optional self-hosted installer (`gas-installer/`):** This repository also includes a standalone Apps Script Web App (`gas-installer/Code.gs`, `gas-installer/Index.html`, `gas-installer/appsscript.json`) that can deploy **Gmail to Drive By Labels** and **Calendar to Sheets** from GitHub. See [`docs/deployment-guide.md`](./docs/deployment-guide.md) for details.
 
-If you fork this repository and want to use the browser-based deployment page or the GAS Installer Web App, you must manually configure your Google Cloud Platform project once before anything will work.
+## ⚙️ GCP & OAuth Setup (For Fork Maintainers)
 
-### Step 1: Enable Required APIs
+If you fork this repository and want to host your own copy of the browser deployer (`deploy/index.html`) or the `gas-installer/` Web App, configure your own Google Cloud Platform project first.
 
-1. Go to your [Google Cloud Console](https://console.cloud.google.com/).
-2. Navigate to **APIs & Services → Library** and enable the following APIs:
+### Automated setup (recommended — IaC)
 
-   | API                        | Used for                                                                         |
-   | :------------------------- | :------------------------------------------------------------------------------- |
-   | **Google Apps Script API** | Creating and updating Apps Script projects (deploy steps 1–3)                    |
-   | **Gmail API**              | Populating Gmail label dropdowns in Step 4 (configure)                           |
-   | **Google Calendar API**    | Populating calendar dropdowns in Step 4 (configure)                              |
-   | **Google Drive API**       | Drive Picker for selecting Docs, folders, and spreadsheets in Step 4 (configure) |
+This repository includes a keyless Workload Identity Federation bootstrap script, Terraform configuration, and CI workflows:
 
-### Step 2: Configure the OAuth Consent Screen
+- See [`docs/gcp-setup.md`](./docs/gcp-setup.md) for the full guide using `./scripts/bootstrap-gcp-organizerbot.sh`, `infra/terraform/`, and `.github/workflows/terraform.yml`.
+- Validate your deployed `OAUTH_CLIENT_ID`, branding URLs, and authorized JavaScript origins with:
 
-1. Navigate to **APIs & Services → OAuth consent screen**. Set it to **External** (so anyone can use it).
-2. Add the following OAuth scopes so the page can deploy and configure scripts:
+  ```bash
+  OAUTH_CLIENT_ID="<your-client-id>" \
+    node scripts/check-oauth-config.js --require-origin https://<your-host>
+  ```
 
-   | Scope                                               | Purpose                                               |
-   | :-------------------------------------------------- | :---------------------------------------------------- |
-   | `https://www.googleapis.com/auth/script.projects`   | Create and update Apps Script projects                |
-   | `https://www.googleapis.com/auth/drive.file`        | Drive Picker selections and projects this app created |
-   | `https://www.googleapis.com/auth/gmail.labels`      | Read Gmail label names for the config dropdowns       |
-   | `https://www.googleapis.com/auth/calendar.readonly` | Read calendar list for the config dropdowns           |
+### Manual checklist
 
-3. Add any test users while your app is in **Testing** mode (you can publish it later if needed).
+#### Step 1: Enable Required APIs
 
-### Step 3: Create an OAuth Client ID
+In the [Google Cloud Console](https://console.cloud.google.com/), go to **APIs & Services → Library** and enable:
+
+| API                        | Used for                                                                       |
+| :------------------------- | :----------------------------------------------------------------------------- |
+| **Google Apps Script API** | Creating and updating Apps Script projects (Steps 2–3)                         |
+| **Gmail API**              | Listing and creating Gmail labels for config dropdowns (Step 3)                |
+| **Google Calendar API**    | Listing calendars for config dropdowns (Step 3)                                |
+| **Google Drive API**       | Drive Picker selections and discovering app-created projects (Steps 2–3)       |
+| **Google Picker API**      | Rendering the Drive Picker dialog for Docs, folders, and spreadsheets (Step 3) |
+
+#### Step 2: Configure the OAuth Consent Screen
+
+1. Navigate to **APIs & Services → OAuth consent screen** (or **Google Auth Platform**). Set Audience to **External** if anyone outside your organization should use it.
+2. Add the following OAuth scopes required by `deploy/index.html`:
+
+   | Scope                                               | Purpose                                                                                   |
+   | :-------------------------------------------------- | :---------------------------------------------------------------------------------------- |
+   | `https://www.googleapis.com/auth/script.projects`   | Create, read, and update Apps Script projects                                             |
+   | `https://www.googleapis.com/auth/drive.file`        | Drive Picker selections and projects created by this app (non-sensitive)                  |
+   | `https://www.googleapis.com/auth/gmail.labels`      | Read and create Gmail labels in config dropdowns                                          |
+   | `https://www.googleapis.com/auth/calendar.readonly` | Read calendar list for config dropdowns                                                   |
+   | `email`                                             | Read the signed-in user's email address for status display and default briefing recipient |
+
+3. Add test users while in **Testing** mode, then publish when ready.
+
+#### Step 3: Create an OAuth Client ID
 
 1. Navigate to **APIs & Services → Credentials**.
-2. Click **Create Credentials → OAuth client ID**.
-3. Choose **Web application**.
-4. Under **Authorised JavaScript origins**, add the origin(s) from which you will serve `deploy/index.html` (e.g. `https://<your-username>.github.io` for GitHub Pages, or `http://localhost:<port>` for local testing).
-5. Copy the generated **Client ID** and replace the `OAUTH_CLIENT_ID` constant in `deploy/index.html`.
+2. Click **Create Credentials → OAuth client ID** → **Web application**.
+3. Under **Authorized JavaScript origins**, add the origin(s) serving `deploy/index.html` (e.g. `https://<your-username>.github.io`, your custom domain, or `http://localhost:<port>`).
+4. Copy the generated **Client ID** and update `OAUTH_CLIENT_ID` in `deploy/index.html` (`PICKER_APP_ID` is derived automatically from its numeric prefix).
+5. Set the `OAUTH_CLIENT_ID` GitHub Actions repository variable so `.github/workflows/oauth-config-check.yml` validates your configuration in CI.
 
-### Step 4: (Optional) Link Your GCP Project to the Apps Script Project
+#### Step 4: (Optional) Link Your GCP Project to `gas-installer`
 
-Note your **Project Number** from the GCP dashboard. You will enter this into the **Settings → "Google Cloud Platform (GCP) Project"** section of your Installer GAS project if you are using the GAS Installer web app.
+If you self-host the `gas-installer/` Web App, enter your GCP **Project Number** under **Project Settings → Google Cloud Platform (GCP) Project** in that Apps Script project.
+
+## 🛠️ Development & Testing
+
+Requirements: **Node.js 20+** and `npm`.
+
+```bash
+npm install
+npm test                                    # Jest unit tests (--runInBand)
+npx jest "src/<script-name>/tests"          # Run tests for a single script
+npm test -- --coverage && node scripts/check-coverage.js
+npm run test:e2e                            # Playwright UI tests
+npm run typecheck                           # TypeScript check (noEmit)
+npm run check                               # Prettier check + ESLint + No-PII scanner
+npm run format                              # Auto-format with Prettier
+```
+
+For architecture notes, component inventories, and contributor conventions, see [`docs/index.md`](./docs/index.md) and [`AGENTS.md`](./AGENTS.md).
 
 ## 💼 Commercial Support & Custom Automation
 
@@ -119,10 +205,10 @@ For commercial inquiries, email [support@combsmith.com](mailto:support@combsmith
 
 Contributions are welcome! Please review the org-wide [Contributing Guide](https://github.com/combsmith/.github/blob/main/CONTRIBUTING.md) and [Security Policy](https://github.com/combsmith/.github/blob/main/SECURITY.md).
 
-1.  Fork the repository.
-2.  Create a feature branch (`git checkout -b feature/AmazingScript`).
-3.  Commit your changes.
-4.  Open a Pull Request.
+1. Fork the repository.
+2. Create a feature branch (`git checkout -b feature/AmazingScript`).
+3. Commit your changes.
+4. Open a Pull Request.
 
 ## 📄 License
 
