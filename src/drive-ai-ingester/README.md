@@ -2,7 +2,78 @@
 
 Google Apps Script (V8) engine that classifies documents in Google Drive with
 Gemini, files them into canonical domain folders, applies Drive description
-tags and logs a summary to a GitHub notes repository.
+tags and can log a summary to a GitHub notes repository.
+
+Read [What it changes](#what-it-changes) before you install the trigger: the
+script renames, moves and trashes files. To preview it first, use a
+[dry run](#dry-run).
+
+## What it changes
+
+**Which files it acts on.** Only files you own, of these types: Google Docs,
+PDF, plain text, Markdown, CSV, JPEG, PNG, Word, Excel and PowerPoint, plus
+shortcuts (cleanup only). It looks in:
+
+- the **top level of My Drive**, unless `DRIVE_ROOT_FOLDER_ID` or
+  `DRIVE_ROOT_FOLDER_NAME` is set, in which case that folder's top level is
+  used instead. Google Docs loose at the top level are left alone;
+- the `00_Inbox` folder there;
+- the domain folders (`01_Household` … `07_Community_NonProfit`) and everything
+  inside them.
+
+Each run files up to 10 documents. Files already tagged `[AI_INDEXED]` in their
+description are skipped.
+
+**What it does to them**
+
+- **Renames** files whose names are not already in its standard format, usually
+  `YYYY-MM-DD - <Org> - <Title>.<ext>`. This includes files already sitting in a
+  domain subfolder.
+- **Moves** files from the top level, `00_Inbox` or directly inside a domain
+  folder into `<domain>/<subfolder>`, creating folders as needed. Files already
+  in a domain subfolder are not moved.
+- **Tags** files by adding to the Drive description and setting Drive file
+  properties. Document contents are not edited.
+- **Trashes**, up to `MAX_CLEANUP_TRASH_PER_RUN` files per run (default 10,
+  limited to 1–50):
+  - exact duplicates: same checksum and size as another file in the same folder
+    or in the folder it would be filed into;
+  - empty (0-byte) PDF, JPEG, PNG, Word, Excel and PowerPoint files;
+  - shortcuts whose target is in the trash.
+
+  Files changed in the last `CLEANUP_MIN_AGE_MINUTES` (default 2) are not
+  trashed.
+
+- **Writes a note to GitHub** for each filed document when `GITHUB_PAT` is set.
+  If the note cannot be written, the file is not filed and is retried later.
+
+**Original names are kept.** When a file is renamed, its old name is saved in
+the `ai_orig_name` file property (Drive API `properties`; not shown in the Drive
+web interface). Names too long for one property continue in `ai_orig_name_1`,
+`ai_orig_name_2` and so on.
+
+**What is sent to Gemini.** The file name, its folder path and up to the first
+3,000 characters of text. PDFs and images are sent whole, up to 15 MB. For CSV
+and Excel files only the name and path are sent, unless `INGEST_TABULAR_CONTENT`
+is `true`.
+
+### Dry run
+
+Set the Script Property `DRIVE_INGESTER_CLEANUP_DRY_RUN` to `true`, then run
+`processDriveFilesWithAiIngester`. Despite "cleanup" in the name, it covers all
+writes: nothing is renamed, moved, tagged, trashed or written to GitHub. Planned
+changes appear in the Apps Script execution log on lines starting with
+`[DRY_RUN]`.
+
+File content **is still sent to Gemini** during a dry run. Nothing is marked as
+done, so repeated dry runs send the same files again. Remove the property, or
+set it to `false`, to start making changes.
+
+### How to stop it
+
+Run `stopAllDriveTriggers()` in the Apps Script editor. It removes only this
+tool's triggers and leaves others in the project alone. It does not undo changes
+already made.
 
 ## Files
 
@@ -44,6 +115,15 @@ no folder changes. The seven domain folders (`01_Household` …
 See `config.gs` for the full list of Script Properties
 (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`,
 `DRIVE_ROOT_FOLDER_ID` / `DRIVE_ROOT_FOLDER_NAME`, and optional tuning keys).
+
+Two properties keep folders out of reach. Both take comma-separated folder
+names, ignore upper/lower case, and cover everything inside a matching folder:
+
+- `EXCLUDED_DRIVE_FOLDERS` **replaces** the default list (`Device_Backups`,
+  `Device-Backups`, `System_Archives`, `Hardware_Licenses`,
+  `Historical_Archives`). If you set it, repeat any defaults you still want.
+- `PROTECTED_DRIVE_FOLDERS` **adds to** the list, whether that is the default or
+  your own. Use this one to protect more folders without losing the defaults.
 
 `DOMAIN_PROFILE` (optional) selects the domain profile for this install's
 Drive root. Leave it unset for `household`. Household note paths stay bare

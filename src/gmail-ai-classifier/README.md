@@ -1,6 +1,46 @@
-# Gemini AI-Powered Semantic Email Classifier & Auto-Filter Engine
+# Gemini AI-Powered Semantic Email Classifier
 
-A production-ready Google Apps Script (GAS V8) engine that automatically classifies Gmail inbox messages into 7 canonical household domain folders using Google AI Studio (Gemini 3.5 & Gemma 4 31B), creates permanent native Gmail filters for high-confidence senders, and syncs executive summaries to GitHub note repositories.
+A production-ready Google Apps Script (GAS V8) engine that automatically classifies Gmail inbox messages into 7 canonical household domain folders using the Gemini API (`gemini-2.5-flash` by default), saves attachments to Google Drive, and can log summaries to a private GitHub notes repository. The normal run does not create Gmail filters.
+
+Read [What it changes](#what-it-changes) before you turn on the triggers: the script archives, trashes and relabels mail.
+
+---
+
+## What it changes
+
+**Which mail it looks at.** Each run of `processEmailsWithAiClassifier` takes up to 10 threads that are not yet labeled `Processed` or `AI/Manual-Review`, from the inbox and from the last 14 days of mail anywhere outside Spam and Trash (except messages you sent). Threads labeled `AI/Needs-Retry` are picked up again. This applies to every run, not only the first. When nothing is waiting, the run instead re-checks up to 15 unread, unstarred inbox threads, including ones already marked `Processed`.
+
+**In Gmail**
+
+- **Archives** threads it places in any category other than Primary, and any thread the model marks for archiving, when confidence is 0.85 or higher.
+- **Moves threads to Trash** when the model chooses `trash` with confidence 0.85 or higher.
+- Never archives or trashes a thread that contains a message sent from your account address.
+- **Enforces one category label per thread**, at any confidence. It adds the chosen label, if one fits, and in either case removes:
+  - other labels starting with `Household/`, `Finance/`, `Legal/`, `Vehicles/`, `Family/`, `Tech/`, `Work/`, `Career/`, `Community/`, `Projects/` or `NonProfit/`, **including ones you added yourself**;
+  - domain labels such as `01_Household`;
+  - the flat labels `Finance`, `Household`, `Family`, `Projects`, `Work`, `Community`, `Tech`, `Purchases`, `Banking`, `Bills`, `eBills`, `Insurance`, `Sent` and `Archives`;
+  - `Retention/Permanent`. Other `Retention/` labels are kept.
+- Sets the Gmail category tab, can mark threads as read, and adds the status labels `Processed`, `AI/Needs-Retry` and `AI/Manual-Review`.
+
+**In Google Drive.** Saves eligible attachments from threads filed under one of the 7 domains, creating folders as needed. ZIP files are also unpacked.
+
+**On a weekly schedule.** `setupFiveMinuteTrigger()` also installs a purge that runs on Sundays. It moves Promotions, Social and Forums threads older than 2 years to Trash, up to 250 threads checked per run. See the 2-Year Category Retention Engine under [Features](#-features) for what is exempt.
+
+**In GitHub (optional).** Adds a note for each filed email with the account, sender, subject, summary and links to saved attachments.
+
+### What is sent to Gemini
+
+For each thread that no built-in rule matches, the script sends these details from the thread's **first message**:
+
+- the sender (name and address) and the subject;
+- the first 500 characters of the plain-text body;
+- attachment file names. Some are left out, such as likely logos, signatures, and calendar or contact files. Attachment contents are not sent.
+
+Your `CUSTOM_PROMPT_RULES` text is sent too. If the default model fails, the same request goes to other Gemini models. Threads matched by a built-in rule are not sent.
+
+### How to stop it
+
+Run `stopAllTriggers()` in the Apps Script editor. It deletes **every** trigger in the Apps Script project, including any you added for other functions. It does not undo changes already made.
 
 ---
 
@@ -34,14 +74,17 @@ Share the 7 Canonical Domain folders in Google Drive (`01_Household` through `07
      npx @google/clasp push
      ```
 3. Open **Project Settings (gear icon)** $\rightarrow$ **Script Properties**.
-4. Add the following keys:
-   - `GEMINI_API_KEY`: Your Google AI Studio API key.
-   - `GITHUB_PAT`: Fine-grained GitHub Personal Access Token with write access to your target repository.
-   - `GITHUB_REPO_OWNER`: Target GitHub repository owner / organization name.
-   - `GITHUB_REPO_NAME`: Target GitHub repository name.
+4. Add the following keys. Only `GEMINI_API_KEY` is required.
+   - `GEMINI_API_KEY`: **(Required)** Your Google AI Studio API key.
+   - `GEMINI_MODEL`: _(Optional)_ Gemini model to try first (defaults to `gemini-2.5-flash`; `gemini-1.5` and `gemini-2.0` models are replaced with the default).
+   - `GITHUB_PAT`: _(Optional)_ Fine-grained GitHub Personal Access Token with write access to your notes repository. Set this and the next two keys to write notes; without all three, notes are skipped and mail is still processed. **The notes repository must be private**, because notes hold senders, subjects and summaries. The script does not check this for you.
+   - `GITHUB_REPO_OWNER`: _(Optional)_ Target GitHub repository owner / organization name.
+   - `GITHUB_REPO_NAME`: _(Optional)_ Target GitHub repository name.
    - `DRIVE_ROOT_FOLDER_ID`: _(Optional)_ ID of a shared Drive folder (e.g. shared with Editor access to a second account) that holds the canonical domain folders; takes precedence over `DRIVE_ROOT_FOLDER_NAME` so no private copy of the taxonomy tree is created.
    - `DRIVE_ROOT_FOLDER_NAME`: _(Optional)_ Parent folder name in Google Drive under which the 7 canonical domain folders live (defaults to Drive root when omitted).
-   - `USER_ACCOUNT_EMAIL`: `user2@example.com`
+   - `USER_ACCOUNT_EMAIL`: _(Optional)_ `user2@example.com`. Used only when Apps Script cannot report the account's own address.
+   - `FAMILY_EMAILS`: _(Optional)_ Comma-separated, exact email addresses. Threads whose first message is from one of them are labeled `Family/Correspondence`, kept in the inbox and not sent to Gemini.
+   - `UNPROCESSED_QUERY`: _(Optional)_ Gmail search that **replaces** the default search for mail to process. Keep `-label:Processed` and `-label:AI/Manual-Review` in it, or the same threads will be processed again on every run. The default is `label:AI/Needs-Retry OR (in:inbox -label:Processed -label:AI/Manual-Review) OR (newer_than:14d -label:Processed -label:AI/Manual-Review -from:me)`.
    - `CUSTOM_PROMPT_RULES`: _(Optional)_ User-specific domain and student attribution rules appended dynamically to the AI prompt without code modifications (e.g. per-child `Family/Kids/<ChildName>` labels).
    - `SCHOOL_DOMAINS`: _(Optional)_ Comma-separated school sender domains used by the teacher 1:1 shield and school-broadcast fast path.
    - `BILLING_SENDER_DOMAINS`: _(Optional)_ Comma-separated local utility / credit-union biller domains for the routine-billing fast path.
@@ -52,7 +95,7 @@ Share the 7 Canonical Domain folders in Google Drive (`01_Household` through `07
 
 ### Step 3: Enable Automated Triggers
 
-Run `setupFiveMinuteTrigger()` in Apps Script under Account #2. It replaces only this module's own triggers (`processEmailsWithAiClassifier`, `purgeExpiredEmailsByRetentionPolicy`, `auditEmailClassifications`); other triggers in the project are preserved.
+Run `setupFiveMinuteTrigger()` in Apps Script under Account #2. It installs three triggers: classification every 5 minutes, the weekly purge and a daily audit. It replaces only this module's own triggers (`processEmailsWithAiClassifier`, `purgeExpiredEmailsByRetentionPolicy`, `auditEmailClassifications`); other triggers in the project are preserved.
 
 ---
 
