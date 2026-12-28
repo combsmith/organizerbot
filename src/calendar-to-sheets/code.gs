@@ -12,6 +12,16 @@
 const CHECKPOINT_PREFIX = 'calendar_to_sheets_last_sync_'
 const DEFAULT_SYNC_WINDOW_MS = 365 * 24 * 60 * 60 * 1000 // 1 year in milliseconds
 const TAIL_MERGE_WINDOW_MS = 10 * 60 * 1000 // 10 minutes
+// Column headings, in the same order as the values returned by eventToRowGAS
+const HEADER_ROW = [
+  'id',
+  'title',
+  'start',
+  'end',
+  'description',
+  'location',
+  'attendees',
+]
 
 function getConfigs() {
   if (typeof SYNC_CONFIGS !== 'undefined' && Array.isArray(SYNC_CONFIGS)) {
@@ -134,6 +144,98 @@ function sanitizeValue(val) {
   return val
 }
 
+/**
+ * Parse a caller-supplied date bound. Returns null for anything that is not a
+ * valid Date or date string, such as the event object that time-driven triggers
+ * pass as the first argument, so callers can fall back to their default.
+ */
+function parseDateArg(value) {
+  if (typeof value !== 'string' && !(value instanceof Date)) return null
+  const date = new Date(value)
+  return isNaN(date.getTime()) ? null : date
+}
+
+/**
+ * Build the key that identifies a row: event ID plus start time. All occurrences
+ * of a recurring event share one ID, so the ID alone is not unique. The start is
+ * normalized because Sheets may return the cell as a Date instead of a string.
+ */
+function getRowKey(row) {
+  const id = row[0]
+  const start = row[2]
+  if (!start) return id
+  const date = parseDateArg(start)
+  return id + '|' + (date ? date.toISOString() : start)
+}
+
+/**
+ * Non-recurring events keep a stable identity across moves: the sync adopts
+ * their existing row even when the start changed.
+ */
+function isNonRecurringGAS(event) {
+  return (
+    typeof event.isRecurringEvent === 'function' &&
+    event.isRecurringEvent() === false
+  )
+}
+
+/**
+ * Whether a row is inside the synced window. getEvents excludes events starting
+ * at the window end, so the end is exclusive.
+ */
+function isRowStartInWindow(ex, start, end) {
+  const eventStart = ex.values[2] ? new Date(ex.values[2]) : null
+  return !!eventStart && eventStart >= start && eventStart < end
+}
+
+/**
+ * Re-key existing rows that moved so the sync updates them in place and keeps
+ * notes in extra columns. Rows are keyed on ID plus start. When it is unclear
+ * which row an occurrence belongs to, nothing is paired and the sync deletes
+ * and inserts instead: a lost note is visible, a note on the wrong event is not.
+ *  - Non-recurring event: adopts one unmatched row with its ID (the first by
+ *    row), wherever that row sits. Any other rows with that ID stay deletable.
+ *  - Recurring event: pairs only when the ID has exactly one deletable row
+ *    that is no longer wanted and exactly one wanted row with no match.
+ */
+function reconcileMovedOccurrencesGAS(
+  desiredMap,
+  existingMap,
+  isDeletable,
+  nonRecurringIds
+) {
+  const groupById = (entries) => {
+    const m = new Map()
+    for (const [key, v] of entries) {
+      const id = Array.isArray(v) ? v[0] : v.values[0]
+      if (!m.has(id)) m.set(id, [])
+      m.get(id).push([key, v])
+    }
+    return m
+  }
+  const added = groupById(
+    [...desiredMap.entries()].filter(([key]) => !existingMap.has(key))
+  )
+  const unmatched = [...existingMap.entries()].filter(
+    ([key]) => !desiredMap.has(key)
+  )
+  const unmatchedById = groupById(unmatched)
+  for (const [id, adds] of added) {
+    if (adds.length !== 1) continue
+    let candidates = unmatchedById.get(id) || []
+    let pick = null
+    if (nonRecurringIds && nonRecurringIds.has(id)) {
+      pick = candidates.slice().sort((a, b) => a[1].rowIndex - b[1].rowIndex)[0]
+    } else {
+      candidates = candidates.filter(([, ex]) => isDeletable(ex))
+      if (candidates.length === 1) pick = candidates[0]
+    }
+    if (!pick) continue
+    existingMap.delete(pick[0])
+    existingMap.set(adds[0][0], pick[1])
+  }
+}
+
 function eventToRowGAS(event) {
   const id = event.getId()
   const title = sanitizeValue(event.getTitle())
@@ -180,7 +282,10 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
   const events = calendar.getEvents(start, end)
   console.log('[_syncCalendarToSheetGAS] Fetched events:', events.length)
   const desired = events.map(eventToRowGAS)
-  const desiredMap = new Map(desired.map((r) => [r[0], r]))
+  const nonRecurringIds = new Set(
+    events.filter(isNonRecurringGAS).map((e) => e.getId())
+  )
+  const desiredMap = new Map(desired.map((r) => [getRowKey(r), r]))
 
   // Ensure the header row exists before reading data so the first event
   // row is never mistaken for a header on a brand-new/empty sheet.
@@ -197,21 +302,7 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
         return cell === '' || cell === null
       }))
   ) {
-    // Header titles chosen to be descriptive; they should align with eventToRowGAS's column order.
-    const headerRow = [
-      'Event ID',
-      'Title',
-      'Start',
-      'End',
-      'Duration (hours)',
-      'All Day',
-      'Created',
-      'Last Updated',
-      'Location',
-      'Description',
-      'Guests',
-    ]
-    sheet.getRange(1, 1, 1, headerRow.length).setValues([headerRow])
+    sheet.getRange(1, 1, 1, HEADER_ROW.length).setValues([HEADER_ROW])
     data = sheet.getDataRange().getValues()
   }
   const body = data.slice(1)
@@ -221,29 +312,42 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
   for (let i = 0; i < body.length; i++) {
     const r = body[i]
     if (!r || !r[0]) continue
-    existingMap.set(r[0], { rowIndex: i + 2, values: r })
+    existingMap.set(getRowKey(r), {
+      rowIndex: i + 2,
+      values: r,
+    })
   }
+  reconcileMovedOccurrencesGAS(
+    desiredMap,
+    existingMap,
+    (ex) => isRowStartInWindow(ex, start, end),
+    nonRecurringIds
+  )
 
   // Upsert
   let updateCount = 0
   let insertCount = 0
-  for (const [id, row] of desiredMap.entries()) {
-    if (existingMap.has(id)) {
-      const ex = existingMap.get(id)
+  for (const [key, row] of desiredMap.entries()) {
+    if (existingMap.has(key)) {
+      const ex = existingMap.get(key)
       // shallow compare
       let equal = true
-      for (let i = 0; i < row.length; i++)
-        if (ex.values[i] !== row[i]) {
+      for (let i = 0; i < row.length; i++) {
+        const cell = ex.values[i]
+        // Sheets may return start/end cells as Dates; rows hold ISO strings
+        const value = cell instanceof Date ? cell.toISOString() : cell
+        if (value !== row[i]) {
           equal = false
           break
         }
+      }
       if (!equal) {
-        console.log('[_syncCalendarToSheetGAS] Updating event:', id)
+        console.log('[_syncCalendarToSheetGAS] Updating event:', key)
         sheet.getRange(ex.rowIndex, 1, 1, row.length).setValues([row])
         updateCount++
       }
     } else {
-      console.log('[_syncCalendarToSheetGAS] Inserting new event:', id)
+      console.log('[_syncCalendarToSheetGAS] Inserting new event:', key)
       sheet.appendRow(row)
       insertCount++
     }
@@ -255,14 +359,13 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
     insertCount
   )
 
-  // Delete removed events that fall within the sync window [start, end]
+  // Delete removed events that fall within the sync window [start, end)
   // This prevents wiping historical events outside the current sync range.
   const toDelete = []
-  for (const [id, ex] of existingMap.entries()) {
-    if (!desiredMap.has(id)) {
+  for (const [key, ex] of existingMap.entries()) {
+    if (!desiredMap.has(key)) {
       // Only delete if the event's start time falls within the sync window
-      const eventStart = ex.values[2] ? new Date(ex.values[2]) : null
-      if (eventStart && eventStart >= start && eventStart <= end) {
+      if (isRowStartInWindow(ex, start, end)) {
         toDelete.push(ex.rowIndex)
       }
     }
@@ -276,8 +379,9 @@ function syncCalendarToSheetGAS(startIso, endIso) {
   const cfg = getConfig()
   const checkpoint = getLastSyncTime(cfg)
   const now = new Date()
-  let start = startIso ? new Date(startIso) : checkpoint
-  const end = endIso ? new Date(endIso) : now
+  const explicitStart = parseDateArg(startIso)
+  let start = explicitStart || checkpoint
+  const end = parseDateArg(endIso) || now
 
   // Validate: if checkpoint is in the future, reset it
   if (start > end) {
@@ -288,7 +392,10 @@ function syncCalendarToSheetGAS(startIso, endIso) {
     start = getLastSyncTime(cfg)
   }
 
-  if (startIso && now.getTime() - start.getTime() <= DEFAULT_SYNC_WINDOW_MS) {
+  if (
+    explicitStart &&
+    now.getTime() - start.getTime() <= DEFAULT_SYNC_WINDOW_MS
+  ) {
     start = new Date(start.getTime() - DEFAULT_SYNC_WINDOW_MS)
   }
 
@@ -335,14 +442,21 @@ function syncCalendarToSheetGAS(startIso, endIso) {
   }
 }
 
+/**
+ * Sync every configured calendar. Can be scheduled directly as a time-driven
+ * trigger: the event object it receives is not a date, so it is ignored.
+ *
+ * @param {string|Date} [startIso] - Window start; defaults to the checkpoint
+ * @param {string|Date} [endIso] - Window end; defaults to now
+ */
 function syncAllCalendarsToSheetsGAS(startIso, endIso) {
   const cfgs = getConfigs()
   for (let i = 0; i < cfgs.length; i++) {
     try {
       const checkpoint = getLastSyncTime(cfgs[i])
       const now = new Date()
-      let start = startIso ? new Date(startIso) : checkpoint
-      const end = endIso ? new Date(endIso) : now
+      let start = parseDateArg(startIso) || checkpoint
+      const end = parseDateArg(endIso) || now
 
       // Validate: if checkpoint is in the future, reset it
       if (start > end) {
