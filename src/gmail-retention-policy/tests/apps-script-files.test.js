@@ -94,17 +94,54 @@ describe('gmail-retention-policy files pasted into Apps Script', () => {
     project.runGmailRetentionAutomation()
 
     const { classificationRules, executionRules } = project.getRetentionConfig()
-    const countAction = (action) =>
-      executionRules.filter((rule) => rule.action === action).length
     expect(label.addToThreads).toHaveBeenCalledTimes(
       classificationRules.length * 2
     )
-    expect(globals.GmailApp.moveThreadsToTrash).toHaveBeenCalledTimes(
-      countAction('trash')
+    const guard = '-label:Retention/Permanent'
+    expect(executionRules).toEqual([
+      {
+        tag: 'Retention/30-Days',
+        action: 'trash',
+        query: `label:Retention/30-Days older_than:30d ${guard}`,
+      },
+      {
+        tag: 'Retention/90-Days',
+        action: 'trash',
+        query: `label:Retention/90-Days older_than:90d ${guard}`,
+      },
+      {
+        tag: 'Retention/1-Year',
+        action: 'trash',
+        query: `label:Retention/1-Year older_than:1y ${guard}`,
+      },
+      {
+        tag: 'Retention/2-Years',
+        action: 'trash',
+        query: `label:Retention/2-Years older_than:2y ${guard}`,
+      },
+      {
+        tag: 'Retention/3-Years',
+        action: 'trash',
+        query: `label:Retention/3-Years older_than:3y ${guard}`,
+      },
+      {
+        tag: 'Retention/Archive-60-Days',
+        action: 'archive',
+        query: 'label:Retention/Archive-60-Days older_than:60d is:inbox',
+      },
+    ])
+    expect(globals.GmailApp.moveThreadsToTrash).toHaveBeenCalledTimes(5)
+    expect(globals.GmailApp.moveThreadsToArchive).toHaveBeenCalledTimes(1)
+
+    // Classification must finish before any purge runs.
+    const lastClassify = Math.max(
+      ...label.addToThreads.mock.invocationCallOrder
     )
-    expect(globals.GmailApp.moveThreadsToArchive).toHaveBeenCalledTimes(
-      countAction('archive')
+    const firstPurge = Math.min(
+      ...globals.GmailApp.moveThreadsToTrash.mock.invocationCallOrder,
+      ...globals.GmailApp.moveThreadsToArchive.mock.invocationCallOrder
     )
+    expect(lastClassify).toBeLessThan(firstPurge)
   })
 
   test('createHourlyTrigger schedules an entry point that exists when pasted', () => {
@@ -125,7 +162,9 @@ describe('gmail-retention-policy files pasted into Apps Script', () => {
   })
 
   test('manifest selects the V8 runtime the pasted code needs', () => {
-    expect(JSON.parse(read('appsscript.json')).runtimeVersion).toBe('V8')
+    const manifest = JSON.parse(read('appsscript.json'))
+    expect(manifest.runtimeVersion).toBe('V8')
+    expect(manifest.exceptionLogging).toBe('STACKDRIVER')
   })
 })
 

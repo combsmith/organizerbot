@@ -32,7 +32,7 @@ Works for every script in the catalog and runs entirely under your own Google ac
 
 #### Runtime files to copy per script
 
-Only the top-level runtime files in each script folder are needed — nested `src/` and `tests/` directories are for local Node.js/Jest development only (except `gmail-retention-policy`, noted below).
+Only the top-level runtime files in each script folder are needed — nested `src/` and `tests/` directories are for local Node.js/Jest development only.
 
 | Script Folder                                                    | Runtime Files to Copy                                                            | Configuration                                                                                                                                                    |
 | :--------------------------------------------------------------- | :------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -64,7 +64,7 @@ Only the top-level runtime files in each script folder are needed — nested `sr
 
 #### `clasp` install (optional, recommended for multi-file scripts)
 
-For scripts that include `appsscript.json`, you can push from a separate directory using [`@google/clasp`](https://github.com/google/clasp). `gmail-ai-classifier` and `drive-ai-ingester` each include a `.claspignore` that excludes tests and `src/index.js`. For `gmail-retention-policy`, copy its runtime files listed above into a clean directory before pushing:
+For scripts that include `appsscript.json`, you can push from a separate directory using [`@google/clasp`](https://github.com/google/clasp). `gmail-ai-classifier` and `drive-ai-ingester` each include a `.claspignore` that excludes tests and `src/index.js`. For `gmail-retention-policy`, copy its runtime files listed above into a clean directory before pushing. This example is for `gmail-retention-policy` only:
 
 ```sh
 mkdir -p ~/my-organizerbot-project && cd ~/my-organizerbot-project

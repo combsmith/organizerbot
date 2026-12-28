@@ -5,7 +5,7 @@ A lightweight, 2-Stage Google Apps Script engine that classifies incoming emails
 ## Features
 
 - **Decoupled 2-Stage Architecture**: Separates label taxonomy classification from retention purge execution.
-- **100% Observability**: View exact threads scheduled for deletion by clicking `Retention/30-Days` or `Retention/90-Days` in the Gmail UI.
+- **100% Observability**: See threads carrying `Retention/30-Days` or `Retention/90-Days` in the Gmail UI. Threads can be labeled and trashed in the same run, so this is not a preview of what will be deleted.
 - **Manual Control & Overrides**: Change an email's label in Gmail to `Retention/Permanent` to save it forever, or add `Retention/30-Days` to expedite cleanup.
 - **Inbox Auto-Archiving**: Archives older labeled emails out of the main Inbox view (`Retention/Archive-60-Days`) without deleting them.
 - **Self-Installing Trigger**: Runs automatically every hour via background time-driven trigger.
