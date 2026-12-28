@@ -442,7 +442,7 @@ Besides the settings in decision 1, the shared code writes these. All are small,
 
 ## Approval
 
-The maintainer approved these decisions on 2026-12-28. The maintainer has checked the final text.
+The maintainer approved these decisions on 2026-12-28.
 
 - [x] **1. Settings:** names, defaults and the scope preset. Domains cover subdomains, and `SCOPE_PRESET` wins over `UNPROCESSED_QUERY`.
 - [x] **2. Detection:** look for traces once, save the result, and treat an install with no trace as new.
