@@ -51,15 +51,56 @@ function eventToRow(event) {
   return [id, title, start, end, description, location, attendees]
 }
 
-function rowsToMap(rows) {
-  // rows is array of arrays in eventToRow column order
+/**
+ * Events the calendar reports as non-recurring keep a stable identity: the event
+ * ID alone, so a moved event updates its row in place. Recurring events (and
+ * events that do not say) are keyed on ID plus start, one row per occurrence.
+ */
+function isNonRecurring(event) {
+  return (
+    typeof event.isRecurringEvent === 'function' &&
+    event.isRecurringEvent() === false
+  )
+}
+
+function getEventKey(event, row) {
+  return isNonRecurring(event) ? row[0] : getRowKey(row)
+}
+
+function rowsToMap(rows, idKeyed) {
+  // rows is array of arrays in eventToRow column order. IDs in idKeyed (a Set of
+  // non-recurring event IDs) are keyed on the ID alone.
   const m = new Map()
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
     if (!r?.[0]) continue
-    m.set(getRowKey(r), { rowIndex: i + 2, values: r }) // assume header at row 1
+    const key = idKeyed?.has(r[0]) ? r[0] : getRowKey(r)
+    m.set(key, { rowIndex: i + 2, values: r }) // assume header at row 1
   }
   return m
+}
+
+/**
+ * Pair occurrences of a recurring event that moved inside the sync window: an
+ * existing row that is about to be deleted and a desired row with no existing
+ * match, both for the same event ID. Re-keying the existing row makes the sync
+ * update it in place, so notes in extra columns survive. Rows are paired in
+ * start order, and only rows the sync would delete anyway are touched.
+ */
+function reconcileMovedOccurrences(desiredMap, existingMap, isDeletable) {
+  const added = [...desiredMap.entries()]
+    .filter(([key]) => !existingMap.has(key))
+    .sort((a, b) => new Date(a[1][2]) - new Date(b[1][2]))
+  const gone = [...existingMap.entries()]
+    .filter(([key, ex]) => !desiredMap.has(key) && isDeletable(ex))
+    .sort((a, b) => new Date(a[1].values[2]) - new Date(b[1].values[2]))
+  for (const [newKey, row] of added) {
+    const i = gone.findIndex(([, ex]) => ex.values[0] === row[0])
+    if (i === -1) continue
+    const [[oldKey, ex]] = gone.splice(i, 1)
+    existingMap.delete(oldKey)
+    existingMap.set(newKey, ex)
+  }
 }
 
 function rowsEqual(a, b) {
@@ -200,40 +241,35 @@ function insertNewRows(sheet, rowsToInsert) {
  * @param {Date} end - Sync window end
  * @returns {Array<number>} Row indexes to delete
  */
+/**
+ * Whether a sheet row falls inside the synced window. getEvents excludes events
+ * starting at the window end, so the end is exclusive. An event is included when
+ * it overlaps the window; a zero-length event counts when it starts at `start`.
+ */
+function isRowInWindow(ex, start, end) {
+  const rowStart = ex.values[2] // start is at index 2
+  const rowEnd = ex.values[3] // end is at index 3
+  if (!rowStart || !rowEnd) return false
+  const rowStartTime = new Date(rowStart)
+  const rowEndTime = new Date(rowEnd)
+  return (
+    !Number.isNaN(rowStartTime.getTime()) &&
+    !Number.isNaN(rowEndTime.getTime()) &&
+    rowStartTime < end &&
+    (rowEndTime > start || rowStartTime.getTime() === start.getTime())
+  )
+}
+
 function computeDeletableRows(existingMap, desiredMap, start, end) {
   const toDelete = []
   for (const [key, ex] of existingMap.entries()) {
     if (desiredMap.has(key)) continue
-
-    // Only delete if the row has start/end columns and falls within [start,end]
-    // Otherwise, preserve historical rows outside the sync window
-    const rowStart = ex.values[2] // start is at index 2
-    const rowEnd = ex.values[3] // end is at index 3
-    if (!rowStart || !rowEnd) {
-      // If no valid date columns, don't delete (preserve historical data)
-      console.log(
-        '[syncCalendarToSheet] Preserving event with invalid dates:',
-        key
-      )
-      continue
-    }
-
-    const rowStartTime = new Date(rowStart)
-    const rowEndTime = new Date(rowEnd)
-    // Delete if event overlaps the sync window (event.start <= window.end AND event.end >= window.start)
-    if (
-      !Number.isNaN(rowStartTime.getTime()) &&
-      !Number.isNaN(rowEndTime.getTime()) &&
-      rowStartTime <= end &&
-      rowEndTime >= start
-    ) {
+    if (isRowInWindow(ex, start, end)) {
       console.log('[syncCalendarToSheet] Marking event for deletion:', key)
       toDelete.push(ex.rowIndex)
     } else {
-      console.log(
-        '[syncCalendarToSheet] Preserving event outside sync window:',
-        key
-      )
+      // Missing/invalid dates or outside the window: preserve historical data
+      console.log('[syncCalendarToSheet] Preserving event outside window:', key)
     }
   }
   return toDelete
@@ -258,13 +294,19 @@ async function syncCalendarToSheet(
   const events = calendar.getEvents(start, end)
   console.log('[syncCalendarToSheet] Fetched events:', events.length)
   const desired = events.map(eventToRow)
-  const desiredMap = new Map(desired.map((r) => [getRowKey(r), r]))
+  const desiredMap = new Map(
+    desired.map((r, i) => [getEventKey(events[i], r), r])
+  )
+  const idKeyed = new Set(events.filter(isNonRecurring).map((e) => e.getId()))
 
   // Read existing rows
   const data = sheet.getDataRange().getValues()
   const body = data.slice(1)
   console.log('[syncCalendarToSheet] Existing rows:', body.length)
-  const existingMap = rowsToMap(body)
+  const existingMap = rowsToMap(body, idKeyed)
+  reconcileMovedOccurrences(desiredMap, existingMap, (ex) =>
+    isRowInWindow(ex, start, end)
+  )
 
   // Upsert: update changed rows, collect new rows, then insert them
   const { updateCount, rowsToInsert } = applyUpserts(

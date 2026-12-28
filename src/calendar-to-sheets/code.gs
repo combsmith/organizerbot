@@ -168,6 +168,47 @@ function getRowKey(row) {
   return id + '|' + (date ? date.toISOString() : start)
 }
 
+/**
+ * Non-recurring events keep a stable identity (the event ID alone) so a moved
+ * event updates its row in place. Recurring events are keyed on ID plus start.
+ */
+function isNonRecurringGAS(event) {
+  return (
+    typeof event.isRecurringEvent === 'function' &&
+    event.isRecurringEvent() === false
+  )
+}
+
+/**
+ * Whether a row is inside the synced window. getEvents excludes events starting
+ * at the window end, so the end is exclusive.
+ */
+function isRowStartInWindow(ex, start, end) {
+  const eventStart = ex.values[2] ? new Date(ex.values[2]) : null
+  return !!eventStart && eventStart >= start && eventStart < end
+}
+
+/**
+ * Pair rows of a recurring event that moved inside the window: an existing row
+ * about to be deleted and a desired row with no match, same event ID. Re-keying
+ * keeps the row (and its notes in extra columns). Paired in start order.
+ */
+function reconcileMovedOccurrencesGAS(desiredMap, existingMap, isDeletable) {
+  const added = [...desiredMap.entries()]
+    .filter(([key]) => !existingMap.has(key))
+    .sort((a, b) => new Date(a[1][2]) - new Date(b[1][2]))
+  const gone = [...existingMap.entries()]
+    .filter(([key, ex]) => !desiredMap.has(key) && isDeletable(ex))
+    .sort((a, b) => new Date(a[1].values[2]) - new Date(b[1].values[2]))
+  for (const [newKey, row] of added) {
+    const i = gone.findIndex(([, ex]) => ex.values[0] === row[0])
+    if (i === -1) continue
+    const [[oldKey, ex]] = gone.splice(i, 1)
+    existingMap.delete(oldKey)
+    existingMap.set(newKey, ex)
+  }
+}
+
 function eventToRowGAS(event) {
   const id = event.getId()
   const title = sanitizeValue(event.getTitle())
@@ -214,7 +255,12 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
   const events = calendar.getEvents(start, end)
   console.log('[_syncCalendarToSheetGAS] Fetched events:', events.length)
   const desired = events.map(eventToRowGAS)
-  const desiredMap = new Map(desired.map((r) => [getRowKey(r), r]))
+  const idKeyed = new Set(
+    events.filter(isNonRecurringGAS).map((e) => e.getId())
+  )
+  const desiredMap = new Map(
+    desired.map((r) => [idKeyed.has(r[0]) ? r[0] : getRowKey(r), r])
+  )
 
   // Ensure the header row exists before reading data so the first event
   // row is never mistaken for a header on a brand-new/empty sheet.
@@ -241,8 +287,14 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
   for (let i = 0; i < body.length; i++) {
     const r = body[i]
     if (!r || !r[0]) continue
-    existingMap.set(getRowKey(r), { rowIndex: i + 2, values: r })
+    existingMap.set(idKeyed.has(r[0]) ? r[0] : getRowKey(r), {
+      rowIndex: i + 2,
+      values: r,
+    })
   }
+  reconcileMovedOccurrencesGAS(desiredMap, existingMap, (ex) =>
+    isRowStartInWindow(ex, start, end)
+  )
 
   // Upsert
   let updateCount = 0
@@ -279,14 +331,13 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
     insertCount
   )
 
-  // Delete removed events that fall within the sync window [start, end]
+  // Delete removed events that fall within the sync window [start, end)
   // This prevents wiping historical events outside the current sync range.
   const toDelete = []
   for (const [key, ex] of existingMap.entries()) {
     if (!desiredMap.has(key)) {
       // Only delete if the event's start time falls within the sync window
-      const eventStart = ex.values[2] ? new Date(ex.values[2]) : null
-      if (eventStart && eventStart >= start && eventStart <= end) {
+      if (isRowStartInWindow(ex, start, end)) {
         toDelete.push(ex.rowIndex)
       }
     }

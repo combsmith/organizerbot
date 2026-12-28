@@ -5,9 +5,9 @@ Google Apps Script that syncs events from a user's primary Google Calendar into 
 Features:
 
 - Writes full event details (id, title, start, end, description, location, attendees) into a sheet row.
-- Writes one row per occurrence of a recurring event. Rows are matched on event ID plus start time.
+- Writes one row per occurrence of a recurring event. Rows for recurring events are matched on event ID plus start time; rows for non-recurring events are matched on event ID alone.
 - Updates existing rows when an event changes (no duplicates).
-- Replaces the row when an event moves to a new start time. The old row is removed only if its start time is inside the sync window. Notes you added in extra columns of the old row are not carried over.
+- Updates the row in place when an event moves to a new start time, so notes you added in extra columns are kept. A moved occurrence of a recurring event is paired with its old row when both fall inside the sync window. A row is only removed when its start is inside the sync window (the window end is exclusive, like Google Calendar).
 - Removes rows when events are deleted from the calendar.
 
 ## Sync Process
@@ -63,7 +63,7 @@ New sheets get this header row, in the same order as the data:
 
 Existing sheets are not changed. If your sheet has the 11 headings written by an earlier version (`Event ID`, `Title`, … `Guests`), replace row 1 with the 7 headings above; the data rows are already in this order.
 
-Earlier versions also kept only one row per recurring event. Scheduled syncs add the missing occurrences from roughly the last year; run `fullResyncCalendarToSheetGAS(0)` once to add older ones. A full resync deletes and rewrites every data row, including any notes you added in extra columns.
+Earlier versions also kept only one row per recurring event. Scheduled syncs add the missing occurrences from roughly the last year; to add older ones, clear the checkpoint and run a normal sync; this keeps your notes. `fullResyncCalendarToSheetGAS(0)` also works but deletes and rewrites every data row, including any notes you added in extra columns.
 
 ## Configuration
 
