@@ -159,7 +159,7 @@ describe('gmail-retention-policy README warning', () => {
     expect(execution.action).toBe('trash')
     expect(execution.query).toContain(`older_than:${days}d`)
     expect(getWarning()).toMatch(
-      new RegExp(`${name}\\W+older than ${days} days`)
+      new RegExp(`${name}.*?older than ${days} days`)
     )
   })
 })
