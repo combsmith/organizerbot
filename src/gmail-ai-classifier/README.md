@@ -1,6 +1,6 @@
 # Gemini AI-Powered Semantic Email Classifier
 
-A production-ready Google Apps Script (GAS V8) engine that automatically classifies Gmail messages (everything in the inbox, plus recent mail outside it) into 7 canonical household domain folders using the Gemini API (`gemini-2.5-flash` by default), saves attachments to Google Drive, and can log summaries to a private GitHub notes repository. The normal run does not create Gmail filters.
+A production-ready Google Apps Script (GAS V8) engine that automatically classifies Gmail messages (everything in the inbox, plus recent mail outside it) into 7 canonical household domain folders using the Gemini API (`gemini-2.5-flash` by default), saves attachments to Google Drive, and can log summaries to a private GitHub notes repository. Creates native Gmail filters for high-confidence senders (confidence >= 0.95 by default, configurable via AUTOFILTER_CONFIDENCE_THRESHOLD).
 
 Read [What it changes](#what-it-changes) before you turn on the triggers: the script archives, trashes and relabels mail.
 
