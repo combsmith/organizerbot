@@ -70,7 +70,7 @@ For scripts that include `appsscript.json`, you can push from a separate directo
 mkdir -p ~/my-organizerbot-project && cd ~/my-organizerbot-project
 npx @google/clasp login
 npx @google/clasp create --type standalone --title "My Automation"
-cp <path-to-repo>/src/drive-ai-ingester/{code.gs,config.gs,gitHubSync.gs,domain-profiles.gs,appsscript.json} .
+cp <path-to-repo>/src/gmail-retention-policy/{config.gs,retention-logic.gs,code.gs,appsscript.json} .
 npx @google/clasp push
 ```
 
