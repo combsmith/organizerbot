@@ -3223,6 +3223,52 @@ test.describe('deploy index.html', () => {
     expect(await page.evaluate(() => window.__protoLeaks)).toEqual([])
   })
 
+  test('access token is not readable through a Symbol.iterator getter on Object.prototype', async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.addScriptTag({
+      content: `
+        window.__iterLeaks = []
+        Object.defineProperty(Object.prototype, Symbol.iterator, {
+          configurable: true,
+          get() {
+            const auth = this && this.Authorization
+            if (auth) window.__iterLeaks.push(auth)
+            return undefined
+          },
+        })
+      `,
+    })
+    await page.evaluate(async () => {
+      await fetchUserEmail()
+    })
+    expect(await page.evaluate(() => window.__iterLeaks)).toEqual([])
+  })
+
+  test('access token is not readable through a caller-supplied Symbol.iterator header', async ({
+    page,
+  }) => {
+    await signIn(page)
+    const leaks = await page.evaluate(async () => {
+      const found = []
+      const headers = {
+        [Symbol.iterator]() {
+          if (this.Authorization) found.push(this.Authorization)
+          return [][Symbol.iterator]()
+        },
+      }
+      await googleSession
+        .fetch('https://www.googleapis.com/oauth2/v2/userinfo', { headers })
+        .catch(() => {})
+      await apiFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers,
+      }).catch(() => {})
+      return found
+    })
+    expect(leaks).toEqual([])
+  })
+
   test('Browse passes the token to the Google Picker and fills in the choice', async ({
     page,
   }) => {

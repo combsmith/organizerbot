@@ -720,21 +720,28 @@
         /** fetch() with the Bearer token, limited to the Google APIs we use. */
         async function authorizedFetch(url, options = {}) {
           const target = new URL(url)
-          if (!TOKEN_ORIGINS.includes(target.origin)) {
+          if (
+            target.origin !== TOKEN_ORIGINS[0] &&
+            target.origin !== TOKEN_ORIGINS[1] &&
+            target.origin !== TOKEN_ORIGINS[2]
+          ) {
             throw new Error(
               `Refusing to send the Google token to ${target.origin}`
             )
           }
-          // A null prototype first: fetch reads options we did not set (such as
-          // signal) through the prototype chain, so a getter another script put
-          // on Object.prototype could otherwise read this.headers.Authorization.
+          // Null prototypes on both objects: fetch reads options we did not set
+          // (such as signal) and checks headers[Symbol.iterator] through the
+          // prototype chain, so a getter another script put on Object.prototype
+          // could otherwise read this.Authorization. for...in skips symbol keys
+          // (a caller-supplied Symbol.iterator) and calls nothing patchable.
+          const headers = { __proto__: null }
+          for (const name in options.headers)
+            headers[name] = options.headers[name]
+          headers.Authorization = `Bearer ${accessToken}`
           return nativeFetch(target.href, {
             __proto__: null,
             ...options,
-            headers: {
-              ...options.headers,
-              Authorization: `Bearer ${accessToken}`,
-            },
+            headers,
           })
         }
 
