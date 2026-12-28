@@ -17,8 +17,10 @@ A lightweight, 2-Stage Google Apps Script engine that classifies incoming emails
 >
 > With the sample rules in `config.gs`, it trashes:
 >
-> - **Promotions** older than 90 days
-> - **Social** older than 30 days
+> - **Promotions** threads containing a message older than 90 days
+> - **Social** threads containing a message older than 30 days
+>
+> Newer messages in a matched thread go to Trash too.
 >
 > Other sample rules also trash mail, after 30 days to 3 years. Review every entry in `classificationRules` and `executionRules` before running `createHourlyTrigger()`. Running `runGmailRetentionAutomation()` by hand trashes mail too.
 
