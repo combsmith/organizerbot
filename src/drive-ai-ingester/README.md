@@ -32,7 +32,7 @@ description are skipped.
 - **Renames** files whose names are not already in its standard format, usually
   `YYYY-MM-DD - <Org> - <Title>.<ext>`. This includes files already sitting in a
   domain subfolder. Google Docs are renamed only if the name is generic (such as
-  `Untitled document`), only numbers, or contains characters such as `/` or `:`.
+  `Untitled document`), made up only of digits and the letters a-f (such as `2024-01-15` or `Cafe`), or contains characters such as `/` or `:`.
 - **Moves** files from the top level, `00_Inbox` or directly inside a domain
   folder into `<domain>/<subfolder>`, creating folders as needed. Files already
   in a domain subfolder are not moved.
@@ -52,6 +52,8 @@ description are skipped.
   Set `GITHUB_PAT`, `GITHUB_REPO_OWNER` and `GITHUB_REPO_NAME` together. If the
   note cannot be written, including when the owner or repo name is missing, the
   file is not filed and is sent to Gemini again on later runs.
+  **Use a private repository.** Notes include file names, people, summaries,
+  Drive links and your account email. The script does not check this.
 
 **Original names are kept.** When a file is renamed, its old name is saved in
 the `ai_orig_name` file property (Drive API `properties`; not shown in the Drive
@@ -62,7 +64,9 @@ web interface). Names too long for one property continue in `ai_orig_name_1`,
 3,000 characters of text. PDFs and images are sent whole, up to 15 MB; larger
 ones are not sent and are skipped. For CSV and Excel files only the name and
 path are sent, unless `INGEST_TABULAR_CONTENT` is `true`, in which case at most
-1,500 characters are sent, after sensitive values are redacted.
+1,500 characters are sent, after some patterns are redacted (emails, phone, card and Social Security
+numbers, long numbers, some API keys). Names, addresses, dates and amounts are
+still sent.
 
 ### Dry run
 
