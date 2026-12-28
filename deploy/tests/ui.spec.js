@@ -3324,6 +3324,24 @@ test.describe('deploy index.html', () => {
     )
   })
 
+  test('CSP allows the real Picker script and frame origins', async ({
+    page,
+  }) => {
+    // The Picker mock above never loads apis.google.com or docs.google.com, so
+    // pin the CSP entries the real Picker needs.
+    await page.goto(PAGE_URL)
+    const csp = await page
+      .locator('meta[http-equiv="Content-Security-Policy"]')
+      .getAttribute('content')
+    const directive = (name) =>
+      csp
+        .split(';')
+        .map((d) => d.trim().split(/\s+/))
+        .find(([n]) => n === name) || []
+    expect(directive('script-src')).toContain('https://apis.google.com')
+    expect(directive('frame-src')).toContain('https://docs.google.com')
+  })
+
   test('analytics never sees Apps Script project links, which still open', async ({
     page,
     context,
