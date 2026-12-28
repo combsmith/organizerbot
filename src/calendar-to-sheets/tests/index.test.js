@@ -2314,3 +2314,269 @@ describe('GAS wrapper functions', () => {
     delete global.SYNC_CONFIGS
   })
 })
+
+// Regression tests for issue #780
+describe('trigger argument, header alignment and recurring events (#780)', () => {
+  const code = require('../code.gs')
+  const NOW = new Date('2026-03-01T00:00:00.000Z')
+  const COLUMNS = [
+    'id',
+    'title',
+    'start',
+    'end',
+    'description',
+    'location',
+    'attendees',
+  ]
+  // Shape of the event object Apps Script passes to time-driven triggers
+  const TRIGGER_EVENT = {
+    authMode: 'FULL',
+    'day-of-month': 1,
+    'day-of-week': 7,
+    hour: 0,
+    minute: 0,
+    month: 3,
+    second: 0,
+    timezone: 'UTC',
+    triggerUid: '1234567890',
+    year: 2026,
+  }
+  const WINDOW = ['2026-02-01', '2026-02-28']
+
+  let calendar
+  let sheet
+
+  const addOccurrence = (day, overrides = {}) =>
+    calendar.__addEvent(
+      createCalendarEvent({
+        id: 'weekly',
+        title: 'Weekly sync',
+        start: new Date(`${day}T10:00:00.000Z`),
+        end: new Date(`${day}T11:00:00.000Z`),
+        ...overrides,
+      })
+    )
+
+  const starts = () =>
+    sheet
+      .__getRows()
+      .map((r) => new Date(r[2]).toISOString().slice(0, 10))
+      .sort()
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.setSystemTime(NOW)
+    global.SYNC_CONFIGS = [
+      { spreadsheetId: 'ss1', sheetName: 'Fresh', calendarId: '' },
+    ]
+    calendar = CalendarApp.getDefaultCalendar()
+    // No header is set: this is a brand-new sheet
+    sheet = SpreadsheetApp.openById('ss1').getSheetByName('Fresh')
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+    delete global.SYNC_CONFIGS
+  })
+
+  describe.each(['syncAllCalendarsToSheetsGAS', 'syncCalendarToSheetGAS'])(
+    '%s date arguments',
+    (entryPoint) => {
+      const checkpoint = new Date('2026-02-01T00:00:00.000Z')
+
+      test.each([
+        ['trigger event object', TRIGGER_EVENT],
+        ['number', 12345],
+        ['unparseable string', 'not a date'],
+        ['Invalid Date', new Date(NaN)],
+      ])('falls back to the checkpoint for a %s', (_label, arg) => {
+        const cfg = code.getConfig()
+        addOccurrence('2026-02-10')
+        const getEvents = jest.spyOn(calendar, 'getEvents')
+
+        // What a call without arguments does from this checkpoint
+        code.saveLastSyncTime(cfg, checkpoint)
+        code[entryPoint]()
+        const expectedWindows = getEvents.mock.calls.slice()
+        expect(expectedWindows.length).toBeGreaterThan(0)
+
+        getEvents.mockClear()
+        sheet.__reset()
+        code.saveLastSyncTime(cfg, checkpoint)
+        code[entryPoint](arg)
+
+        expect(getEvents.mock.calls).toEqual(expectedWindows)
+        expect(starts()).toEqual(['2026-02-10'])
+        expect(code.getLastSyncTime(cfg)).toEqual(NOW)
+        getEvents.mockRestore()
+      })
+
+      test('accepts Date objects as explicit bounds', () => {
+        addOccurrence('2026-02-10')
+        const end = new Date('2026-02-15T00:00:00.000Z')
+
+        code[entryPoint](checkpoint, end)
+
+        expect(starts()).toEqual(['2026-02-10'])
+        expect(code.getLastSyncTime(code.getConfig())).toEqual(end)
+      })
+
+      test('does not include upcoming events by default', () => {
+        addOccurrence('2026-02-10')
+        addOccurrence('2026-03-10')
+
+        code[entryPoint](TRIGGER_EVENT)
+
+        expect(starts()).toEqual(['2026-02-10'])
+      })
+    }
+  )
+
+  describe('header row', () => {
+    const event = {
+      title: 'Planning',
+      description: 'Agenda',
+      location: 'Room 1',
+      attendees: ['a@example.com'],
+    }
+    const expectedData = [
+      'weekly',
+      'Planning',
+      '2026-02-10T10:00:00.000Z',
+      '2026-02-10T11:00:00.000Z',
+      'Agenda',
+      'Room 1',
+      'a@example.com',
+    ]
+
+    test('matches the data row on a new sheet', () => {
+      addOccurrence('2026-02-10', event)
+      code.syncAllCalendarsToSheetsGAS(...WINDOW)
+      expect(sheet.getDataRange().getValues()).toEqual([COLUMNS, expectedData])
+    })
+
+    test('is written when Sheets reports an empty sheet as one blank cell', () => {
+      sheet.__setHeader([''])
+      addOccurrence('2026-02-10', event)
+      code.syncAllCalendarsToSheetsGAS(...WINDOW)
+      expect(sheet.getDataRange().getValues()).toEqual([COLUMNS, expectedData])
+    })
+
+    test('is left alone on an existing sheet with the old headings', () => {
+      const oldHeader = [
+        'Event ID',
+        'Title',
+        'Start',
+        'End',
+        'Duration (hours)',
+        'All Day',
+        'Created',
+        'Last Updated',
+        'Location',
+        'Description',
+        'Guests',
+      ]
+      sheet.__setHeader(oldHeader)
+      addOccurrence('2026-02-10', event)
+      code.syncAllCalendarsToSheetsGAS(...WINDOW)
+      expect(sheet.getDataRange().getValues()).toEqual([
+        oldHeader,
+        expectedData,
+      ])
+    })
+  })
+
+  describe.each([
+    ['code.gs', async () => code.syncAllCalendarsToSheetsGAS(...WINDOW)],
+    [
+      'src/index.js',
+      () =>
+        syncCalendarToSheet(calendar, sheet, {
+          start: new Date(WINDOW[0]),
+          end: new Date(WINDOW[1]),
+        }),
+    ],
+  ])('recurring events in %s', (_label, sync) => {
+    const DAYS = ['2026-02-03', '2026-02-10', '2026-02-17']
+
+    beforeEach(async () => {
+      DAYS.forEach((day) => addOccurrence(day))
+      await sync()
+    })
+
+    test('each occurrence gets its own row', () => {
+      expect(starts()).toEqual(DAYS)
+    })
+
+    test('repeating the sync changes nothing', async () => {
+      const before = JSON.stringify(sheet.__getRows())
+      await sync()
+      expect(JSON.stringify(sheet.__getRows())).toBe(before)
+    })
+
+    test('start and end cells returned as Date values still match', async () => {
+      sheet.__getRows().forEach((r) => {
+        r[2] = new Date(r[2])
+        r[3] = new Date(r[3])
+      })
+      const getRange = jest.spyOn(sheet, 'getRange')
+      await sync()
+      expect(starts()).toEqual(DAYS)
+      expect(getRange).not.toHaveBeenCalled()
+      getRange.mockRestore()
+    })
+
+    test('editing one occurrence updates only its row, in place', async () => {
+      calendar.__reset()
+      addOccurrence(DAYS[0])
+      addOccurrence(DAYS[1], { title: 'Renamed' })
+      addOccurrence(DAYS[2])
+      await sync()
+      expect(sheet.__getRows().map((r) => r[1])).toEqual([
+        'Weekly sync',
+        'Renamed',
+        'Weekly sync',
+      ])
+    })
+
+    test('deleting one occurrence removes only its row', async () => {
+      calendar.__reset()
+      addOccurrence(DAYS[0])
+      addOccurrence(DAYS[2])
+      await sync()
+      expect(starts()).toEqual([DAYS[0], DAYS[2]])
+    })
+
+    test('moving one occurrence replaces its row', async () => {
+      calendar.__reset()
+      addOccurrence(DAYS[0])
+      addOccurrence('2026-02-11')
+      addOccurrence(DAYS[2])
+      await sync()
+      expect(starts()).toEqual([DAYS[0], '2026-02-11', DAYS[2]])
+    })
+  })
+
+  test('syncCalendarToSheet ignores start and end values that are not dates', async () => {
+    addOccurrence('2026-02-10')
+    await syncCalendarToSheet(calendar, sheet, {
+      start: TRIGGER_EVENT,
+      end: 'not a date',
+    })
+    expect(starts()).toEqual(['2026-02-10'])
+  })
+
+  test('rowsToMap keys on the id plus the start value', () => {
+    const iso = '2026-02-10T10:00:00.000Z'
+    const m = rowsToMap([
+      ['e1', 'a', iso],
+      ['e1', 'b', new Date('2026-02-17T10:00:00.000Z')],
+      ['e1', 'c', 'unparseable'],
+    ])
+    expect([...m.keys()]).toEqual([
+      `e1|${iso}`,
+      'e1|2026-02-17T10:00:00.000Z',
+      'e1|unparseable',
+    ])
+  })
+})

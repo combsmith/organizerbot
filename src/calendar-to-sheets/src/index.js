@@ -14,6 +14,30 @@ function sanitizeValue(val) {
   return val
 }
 
+/**
+ * Parse a caller-supplied date bound. Returns null for anything that is not a
+ * valid Date or date string, such as the event object that time-driven triggers
+ * pass as the first argument, so callers can fall back to their default.
+ */
+function parseDateArg(value) {
+  if (typeof value !== 'string' && !(value instanceof Date)) return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+/**
+ * Build the key that identifies a row: event ID plus start time. All occurrences
+ * of a recurring event share one ID, so the ID alone is not unique. The start is
+ * normalized because Sheets may return the cell as a Date instead of a string.
+ */
+function getRowKey(row) {
+  const id = row[0]
+  const start = row[2]
+  if (!start) return id
+  const date = parseDateArg(start)
+  return id + '|' + (date ? date.toISOString() : start)
+}
+
 function eventToRow(event) {
   const id = event.getId()
   const title = sanitizeValue(event.getTitle())
@@ -28,12 +52,12 @@ function eventToRow(event) {
 }
 
 function rowsToMap(rows) {
-  // rows is array of arrays where first col is id
+  // rows is array of arrays in eventToRow column order
   const m = new Map()
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
     if (!r?.[0]) continue
-    m.set(r[0], { rowIndex: i + 2, values: r }) // assume header at row 1
+    m.set(getRowKey(r), { rowIndex: i + 2, values: r }) // assume header at row 1
   }
   return m
 }
@@ -111,8 +135,8 @@ function ensureHeader(sheet) {
  * Upsert desired rows into the sheet: update rows whose content changed and
  * collect brand-new rows for insertion.
  *
- * @param {Map} desiredMap - Map of id -> desired row
- * @param {Map} existingMap - Map of id -> { rowIndex, values }
+ * @param {Map} desiredMap - Map of row key -> desired row
+ * @param {Map} existingMap - Map of row key -> { rowIndex, values }
  * @param {Object} sheet - Sheet object
  * @returns {{ updateCount: number, rowsToInsert: Array }}
  */
@@ -120,15 +144,15 @@ function applyUpserts(desiredMap, existingMap, sheet) {
   let updateCount = 0
   const rowsToInsert = []
 
-  for (const [id, row] of desiredMap.entries()) {
-    if (!existingMap.has(id)) {
+  for (const [key, row] of desiredMap.entries()) {
+    if (!existingMap.has(key)) {
       rowsToInsert.push(row)
       continue
     }
-    const ex = existingMap.get(id)
+    const ex = existingMap.get(key)
     if (!rowsEqual(row, ex.values)) {
       // update
-      console.log('[syncCalendarToSheet] Updating row for event:', id)
+      console.log('[syncCalendarToSheet] Updating row for event:', key)
       sheet.getRange(ex.rowIndex, 1, 1, row.length).setValues([row])
       updateCount++
     }
@@ -170,16 +194,16 @@ function insertNewRows(sheet, rowsToInsert) {
  * present, but only when their start time falls inside the synced [start,end]
  * window. Rows outside the window or with invalid dates are preserved.
  *
- * @param {Map} existingMap - Map of id -> { rowIndex, values }
- * @param {Map} desiredMap - Map of id -> desired row
+ * @param {Map} existingMap - Map of row key -> { rowIndex, values }
+ * @param {Map} desiredMap - Map of row key -> desired row
  * @param {Date} start - Sync window start
  * @param {Date} end - Sync window end
  * @returns {Array<number>} Row indexes to delete
  */
 function computeDeletableRows(existingMap, desiredMap, start, end) {
   const toDelete = []
-  for (const [id, ex] of existingMap.entries()) {
-    if (desiredMap.has(id)) continue
+  for (const [key, ex] of existingMap.entries()) {
+    if (desiredMap.has(key)) continue
 
     // Only delete if the row has start/end columns and falls within [start,end]
     // Otherwise, preserve historical rows outside the sync window
@@ -189,7 +213,7 @@ function computeDeletableRows(existingMap, desiredMap, start, end) {
       // If no valid date columns, don't delete (preserve historical data)
       console.log(
         '[syncCalendarToSheet] Preserving event with invalid dates:',
-        id
+        key
       )
       continue
     }
@@ -203,12 +227,12 @@ function computeDeletableRows(existingMap, desiredMap, start, end) {
       rowStartTime <= end &&
       rowEndTime >= start
     ) {
-      console.log('[syncCalendarToSheet] Marking event for deletion:', id)
+      console.log('[syncCalendarToSheet] Marking event for deletion:', key)
       toDelete.push(ex.rowIndex)
     } else {
       console.log(
         '[syncCalendarToSheet] Preserving event outside sync window:',
-        id
+        key
       )
     }
   }
@@ -218,11 +242,12 @@ function computeDeletableRows(existingMap, desiredMap, start, end) {
 async function syncCalendarToSheet(
   calendar,
   sheet,
-  {
-    start = new Date(0),
-    end = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-  } = {}
+  { start: startArg, end: endArg } = {}
 ) {
+  const start = parseDateArg(startArg) || new Date(0)
+  const end =
+    parseDateArg(endArg) || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
+
   // Ensure header row exists
   ensureHeader(sheet)
   console.log('[syncCalendarToSheet] Starting sync with date range:', {
@@ -233,7 +258,7 @@ async function syncCalendarToSheet(
   const events = calendar.getEvents(start, end)
   console.log('[syncCalendarToSheet] Fetched events:', events.length)
   const desired = events.map(eventToRow)
-  const desiredMap = new Map(desired.map((r) => [r[0], r]))
+  const desiredMap = new Map(desired.map((r) => [getRowKey(r), r]))
 
   // Read existing rows
   const data = sheet.getDataRange().getValues()
