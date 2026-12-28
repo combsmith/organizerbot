@@ -5,9 +5,9 @@ Google Apps Script that syncs events from a user's primary Google Calendar into 
 Features:
 
 - Writes full event details (id, title, start, end, description, location, attendees) into a sheet row.
-- Writes one row per occurrence of a recurring event. Rows for recurring events are matched on event ID plus start time; rows for non-recurring events are matched on event ID alone.
+- Writes one row per occurrence of a recurring event. Rows are matched on event ID plus start time.
 - Updates existing rows when an event changes (no duplicates).
-- Updates the row in place when an event moves to a new start time, so notes you added in extra columns are kept. A moved occurrence of a recurring event is paired with its old row when both fall inside the sync window. A row is only removed when its start is inside the sync window (the window end is exclusive, like Google Calendar).
+- Keeps notes you added in extra columns when an event moves, but only when both the old and the new time fall in the same sync chunk (a move across a chunk boundary deletes the old row and adds a new one). A non-recurring event adopts its existing row. An occurrence of a recurring event is paired with its old row only when it is the single removed row and single added row for that event; an occurrence cancelled in the same sync that another one is added looks like a move. In any unclear case the row is deleted and re-added, so the note is lost rather than attached to the wrong occurrence. A row is only removed when its start is inside the sync window (the window end is exclusive, like Google Calendar).
 - Removes rows when events are deleted from the calendar.
 
 ## Sync Process

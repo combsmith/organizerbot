@@ -169,8 +169,8 @@ function getRowKey(row) {
 }
 
 /**
- * Non-recurring events keep a stable identity (the event ID alone) so a moved
- * event updates its row in place. Recurring events are keyed on ID plus start.
+ * Non-recurring events keep a stable identity across moves: the sync adopts
+ * their existing row even when the start changed.
  */
 function isNonRecurringGAS(event) {
   return (
@@ -189,23 +189,50 @@ function isRowStartInWindow(ex, start, end) {
 }
 
 /**
- * Pair rows of a recurring event that moved inside the window: an existing row
- * about to be deleted and a desired row with no match, same event ID. Re-keying
- * keeps the row (and its notes in extra columns). Paired in start order.
+ * Re-key existing rows that moved so the sync updates them in place and keeps
+ * notes in extra columns. Rows are keyed on ID plus start. When it is unclear
+ * which row an occurrence belongs to, nothing is paired and the sync deletes
+ * and inserts instead: a lost note is visible, a note on the wrong event is not.
+ *  - Non-recurring event: adopts one unmatched row with its ID (the first by
+ *    row), wherever that row sits. Any other rows with that ID stay deletable.
+ *  - Recurring event: pairs only when the ID has exactly one deletable row
+ *    that is no longer wanted and exactly one wanted row with no match.
  */
-function reconcileMovedOccurrencesGAS(desiredMap, existingMap, isDeletable) {
-  const added = [...desiredMap.entries()]
-    .filter(([key]) => !existingMap.has(key))
-    .sort((a, b) => new Date(a[1][2]) - new Date(b[1][2]))
-  const gone = [...existingMap.entries()]
-    .filter(([key, ex]) => !desiredMap.has(key) && isDeletable(ex))
-    .sort((a, b) => new Date(a[1].values[2]) - new Date(b[1].values[2]))
-  for (const [newKey, row] of added) {
-    const i = gone.findIndex(([, ex]) => ex.values[0] === row[0])
-    if (i === -1) continue
-    const [[oldKey, ex]] = gone.splice(i, 1)
-    existingMap.delete(oldKey)
-    existingMap.set(newKey, ex)
+function reconcileMovedOccurrencesGAS(
+  desiredMap,
+  existingMap,
+  isDeletable,
+  nonRecurringIds
+) {
+  const groupById = (entries) => {
+    const m = new Map()
+    for (const [key, v] of entries) {
+      const id = Array.isArray(v) ? v[0] : v.values[0]
+      if (!m.has(id)) m.set(id, [])
+      m.get(id).push([key, v])
+    }
+    return m
+  }
+  const added = groupById(
+    [...desiredMap.entries()].filter(([key]) => !existingMap.has(key))
+  )
+  const unmatched = [...existingMap.entries()].filter(
+    ([key]) => !desiredMap.has(key)
+  )
+  const unmatchedById = groupById(unmatched)
+  for (const [id, adds] of added) {
+    if (adds.length !== 1) continue
+    let candidates = unmatchedById.get(id) || []
+    let pick = null
+    if (nonRecurringIds && nonRecurringIds.has(id)) {
+      pick = candidates.slice().sort((a, b) => a[1].rowIndex - b[1].rowIndex)[0]
+    } else {
+      candidates = candidates.filter(([, ex]) => isDeletable(ex))
+      if (candidates.length === 1) pick = candidates[0]
+    }
+    if (!pick) continue
+    existingMap.delete(pick[0])
+    existingMap.set(adds[0][0], pick[1])
   }
 }
 
@@ -255,12 +282,10 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
   const events = calendar.getEvents(start, end)
   console.log('[_syncCalendarToSheetGAS] Fetched events:', events.length)
   const desired = events.map(eventToRowGAS)
-  const idKeyed = new Set(
+  const nonRecurringIds = new Set(
     events.filter(isNonRecurringGAS).map((e) => e.getId())
   )
-  const desiredMap = new Map(
-    desired.map((r) => [idKeyed.has(r[0]) ? r[0] : getRowKey(r), r])
-  )
+  const desiredMap = new Map(desired.map((r) => [getRowKey(r), r]))
 
   // Ensure the header row exists before reading data so the first event
   // row is never mistaken for a header on a brand-new/empty sheet.
@@ -287,13 +312,16 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
   for (let i = 0; i < body.length; i++) {
     const r = body[i]
     if (!r || !r[0]) continue
-    existingMap.set(idKeyed.has(r[0]) ? r[0] : getRowKey(r), {
+    existingMap.set(getRowKey(r), {
       rowIndex: i + 2,
       values: r,
     })
   }
-  reconcileMovedOccurrencesGAS(desiredMap, existingMap, (ex) =>
-    isRowStartInWindow(ex, start, end)
+  reconcileMovedOccurrencesGAS(
+    desiredMap,
+    existingMap,
+    (ex) => isRowStartInWindow(ex, start, end),
+    nonRecurringIds
   )
 
   // Upsert

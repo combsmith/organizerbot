@@ -2532,6 +2532,20 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       deleteRow.mockRestore()
     })
 
+    test('with Date cells, cancelling one occurrence keeps the other notes on their rows', async () => {
+      sheet.__getRows().forEach((r, i) => {
+        r[2] = new Date(r[2])
+        r[3] = new Date(r[3])
+        r[7] = `note ${i}`
+      })
+      calendar.__reset()
+      addOccurrence(DAYS[0])
+      addOccurrence(DAYS[2])
+      await sync()
+      expect(starts()).toEqual([DAYS[0], DAYS[2]])
+      expect(sheet.__getRows().map((r) => r[7])).toEqual(['note 0', 'note 2'])
+    })
+
     test('editing one occurrence updates only its row, in place', async () => {
       calendar.__reset()
       addOccurrence(DAYS[0])
@@ -2623,6 +2637,46 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       expect(sheet.__getRows()[1][7]).toBe('keep me')
     })
 
+    test('a series made non-recurring leaves one row, not stale occurrences', async () => {
+      ;['2026-02-03', '2026-02-10', '2026-02-17', '2026-02-24'].forEach((d) =>
+        addOccurrence(d, { id: 'once' })
+      )
+      await sync(WINDOW)
+      calendar.__reset()
+      oneOff('2026-02-03', '10')
+      await sync(WINDOW)
+      expect(starts()).toEqual(['2026-02-03'])
+    })
+
+    test('a cancelled occurrence does not hand its note to a moved one', async () => {
+      ;['2026-02-03', '2026-02-10', '2026-02-17'].forEach((d) =>
+        addOccurrence(d)
+      )
+      await sync(WINDOW)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      addOccurrence('2026-02-03')
+      addOccurrence('2026-02-18')
+      await sync(WINDOW)
+      const rows = sheet.__getRows()
+      expect(starts()).toEqual(['2026-02-03', '2026-02-18'])
+      expect(rows.find((r) => r[2].startsWith('2026-02-03'))[7]).toBe('note 0')
+      expect(rows.find((r) => r[2].startsWith('2026-02-18'))[7]).toBeFalsy()
+    })
+
+    test('two occurrences that move past each other do not swap notes', async () => {
+      addOccurrence('2026-02-10')
+      addOccurrence('2026-02-17')
+      await sync(WINDOW)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      addOccurrence('2026-02-18')
+      addOccurrence('2026-02-11')
+      await sync(WINDOW)
+      expect(starts()).toEqual(['2026-02-11', '2026-02-18'])
+      sheet.__getRows().forEach((r) => expect(r[7]).toBeFalsy())
+    })
+
     test('an occurrence exactly at a chunk boundary keeps its row and notes', async () => {
       const boundary = new Date('2026-02-10T00:00:00.000Z')
       const real = (s, e) =>
@@ -2643,6 +2697,31 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       expect(sheet.__getRows()[0][7]).toBe('boundary note')
       calendar.getEvents.mockRestore()
     })
+  })
+
+  test('a non-recurring event moved across the checkpoint keeps one row and its note', () => {
+    const oneOff = (day) =>
+      calendar.__addEvent({
+        ...createCalendarEvent({
+          id: 'once',
+          title: 'One-off',
+          start: new Date(`${day}T09:00:00.000Z`),
+          end: new Date(`${day}T09:30:00.000Z`),
+        }),
+        isRecurringEvent: () => false,
+      })
+    // Chunks are a year long: the old row sits in the second chunk, the new
+    // start in the first, so the row is outside the window when it is adopted.
+    const range = ['2020-01-01', '2022-01-01']
+    oneOff('2021-03-01')
+    code.syncCalendarToSheetGAS(...range)
+    sheet.__getRows()[0][7] = 'my note'
+    calendar.__reset()
+    oneOff('2020-06-01')
+    code.syncCalendarToSheetGAS(...range)
+    expect(sheet.__getRows()).toHaveLength(1)
+    expect(sheet.__getRows()[0][2]).toBe('2020-06-01T09:00:00.000Z')
+    expect(sheet.__getRows()[0][7]).toBe('my note')
   })
 
   test('syncCalendarToSheet ignores start and end values that are not dates', async () => {
