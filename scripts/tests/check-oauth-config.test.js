@@ -207,6 +207,83 @@ describe('check-oauth-config', () => {
         '--require-origin requires'
       )
     })
+
+    it('rejects missing, empty, or flag-like --branding-url values', () => {
+      for (const argv of [
+        ['--branding-url'],
+        ['--branding-url', ''],
+        ['--branding-url', '   '],
+        ['--branding-url', '--skip-network'],
+      ]) {
+        expect(() => parseArgs(argv)).toThrow(
+          '--branding-url requires a non-empty HTTPS URL.'
+        )
+      }
+    })
+
+    it('rejects unparsable or non-HTTPS --branding-url values', () => {
+      for (const value of [
+        'not-a-url',
+        'http://fork.example.com/',
+        'ftp://fork.example.com/',
+      ]) {
+        expect(() =>
+          parseArgs(['--skip-network', '--branding-url', value])
+        ).toThrow(`--branding-url requires an HTTPS URL (${value}).`)
+      }
+    })
+  })
+
+  describe('--branding-url', () => {
+    const FORK_HOME = 'https://fork.example.com/'
+    const FORK_PRIVACY = 'https://fork.example.com/privacy'
+
+    async function runWithArgs(argv) {
+      const fetchImpl = jest.fn().mockResolvedValue({ status: 200 })
+      const result = await runCheck({
+        ...parseArgs(['--expected-client-id', SAMPLE_CLIENT_ID, ...argv]),
+        readFile: () => `const OAUTH_CLIENT_ID = '${SAMPLE_CLIENT_ID}'`,
+        fetchImpl,
+      })
+      return { result, fetched: fetchImpl.mock.calls.map(([url]) => url) }
+    }
+
+    it('checks the default URLs when the flag is absent', async () => {
+      const { result, fetched } = await runWithArgs([])
+      expect(result.exitCode).toBe(0)
+      expect(fetched).toEqual(BRANDING_URLS)
+    })
+
+    it('checks only the given URL when passed once', async () => {
+      const { result, fetched } = await runWithArgs([
+        '--branding-url',
+        ` ${FORK_HOME} `,
+      ])
+      expect(result.exitCode).toBe(0)
+      expect(fetched).toEqual([FORK_HOME])
+    })
+
+    it('checks only the given URLs when passed several times', async () => {
+      const { result, fetched } = await runWithArgs([
+        '--branding-url',
+        FORK_HOME,
+        '--branding-url',
+        FORK_PRIVACY,
+      ])
+      expect(result.exitCode).toBe(0)
+      expect(fetched).toEqual([FORK_HOME, FORK_PRIVACY])
+    })
+
+    it('fetches nothing with --skip-network, with or without the flag', async () => {
+      for (const argv of [[], ['--branding-url', FORK_HOME]]) {
+        const { result, fetched } = await runWithArgs([
+          '--skip-network',
+          ...argv,
+        ])
+        expect(result.exitCode).toBe(0)
+        expect(fetched).toEqual([])
+      }
+    })
   })
 
   describe('extractOAuthConfig anchoring', () => {

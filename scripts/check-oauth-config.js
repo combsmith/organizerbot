@@ -167,11 +167,21 @@ async function checkJsOriginAllowed(clientId, origin, fetchImpl = fetch) {
   }
 }
 
+function isHttpsUrl(value) {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 function parseArgs(argv) {
   let deployHtmlPath = path.resolve(process.cwd(), 'deploy', 'index.html')
   let expectedClientId = (process.env.OAUTH_CLIENT_ID || '').trim()
   let skipNetwork = false
   const requiredOrigins = []
+  // Left undefined without --branding-url so runCheck uses BRANDING_URLS.
+  let brandingUrls
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -186,12 +196,29 @@ function parseArgs(argv) {
       }
       requiredOrigins.push(next.trim())
       i += 1
+    } else if (arg === '--branding-url') {
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--') || !next.trim()) {
+        throw new Error('--branding-url requires a non-empty HTTPS URL.')
+      }
+      const url = next.trim()
+      if (!isHttpsUrl(url)) {
+        throw new Error(`--branding-url requires an HTTPS URL (${url}).`)
+      }
+      brandingUrls = [...(brandingUrls || []), url]
+      i += 1
     } else if (arg === '--skip-network') {
       skipNetwork = true
     }
   }
 
-  return { deployHtmlPath, expectedClientId, skipNetwork, requiredOrigins }
+  return {
+    deployHtmlPath,
+    expectedClientId,
+    skipNetwork,
+    requiredOrigins,
+    brandingUrls,
+  }
 }
 
 async function runCheck({
@@ -199,6 +226,7 @@ async function runCheck({
   expectedClientId = '',
   skipNetwork = false,
   requiredOrigins = [],
+  brandingUrls = BRANDING_URLS,
   readFile = (p) => fs.readFileSync(p, 'utf8'),
   fetchImpl = fetch,
 }) {
@@ -212,7 +240,7 @@ async function runCheck({
   }
 
   if (!skipNetwork) {
-    const urlErrors = await checkBrandingUrls(BRANDING_URLS, fetchImpl)
+    const urlErrors = await checkBrandingUrls(brandingUrls, fetchImpl)
     errors.push(...urlErrors)
     if (config.clientId && errors.every((e) => !e.includes('invalid origin'))) {
       for (const origin of requiredOrigins) {
