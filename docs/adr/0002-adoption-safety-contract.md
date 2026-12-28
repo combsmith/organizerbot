@@ -89,7 +89,7 @@ Settings are Script Properties with the same names in every tool. A setting's va
 - **`TRASH_ENABLED=false`**: a thread that would be trashed gets this tool's own hold label and otherwise stays where it is. The labels are `OrganizerBot/Review (classifier)` and `OrganizerBot/Review (retention)`, one per tool, so one tool never skips or releases what the other held back. A file that would be trashed moves to a folder named `OrganizerBot Review` directly under the ingester's root. The names are ones only these tools use, so an owner's own `Review` label or folder is never mistaken for them. Runs skip anything held back this way while `TRASH_ENABLED` is off. When the owner turns `TRASH_ENABLED` on, held-back items are evaluated again like any other item, and the hold is removed from those that are trashed or found to need no action. On a safe install, the journal row for a hold records the ID of the thread's newest message. While that row exists, a newer message ends the hold and the thread is evaluated as new. On a legacy install, or once the row has been pruned, the hold stays until the owner removes the label or turns `TRASH_ENABLED` on. This leaves mail in place.
 - **`PROTECTED_SENDERS`**: compared with the `From` address of every message in the thread, ignoring case. A match blocks archive and trash for the whole thread, on every code path. The thread also does not get a hold label. Adding other labels is still allowed.
 - **`PROTECTED_LABELS`**: matches the named label and labels nested under it, ignoring case. The label is never removed, and a thread carrying it is never archived or trashed. A name that matches no label is logged on each run.
-- If a thread's senders or labels cannot be read, the thread counts as protected.
+- If a thread's senders or labels cannot be read, the thread counts as protected. On a `legacy` install this applies only when `PROTECTED_SENDERS` or `PROTECTED_LABELS` is set, so a legacy install with no protection lists behaves as it does today.
 - **`RETENTION_PURGE_ENABLED`**: when off, `purgeExpiredEmailsByRetentionPolicy()` does nothing, even when run by hand or by an older trigger. When on, it still obeys `DRY_RUN`, `TRASH_ENABLED` and protection.
 - **`SAVE_ATTACHMENTS=false`**: no code path saves an attachment to Drive.
 
@@ -208,11 +208,13 @@ The `config.gs` trace works for the retention tool because its rules live in tha
 | Route to the project | How `safety.gs` arrives                                                                                                                                                                                                                                                             |
 | :------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Paste                | One more file in the README's list of files to paste, for new installs and updates.                                                                                                                                                                                                 |
-| `clasp`              | Pushed with the rest of the tool's folder. The current `.claspignore` files do not exclude it.                                                                                                                                                                                      |
+| `clasp`              | Pushed with the rest of the tool's folder. The classifier's and ingester's `.claspignore` files do not exclude it. The retention tool has no `.claspignore`, so `clasp push` there also pushes `src/` and tests; #798 adds one.                                                     |
 | Setup page           | Uploaded with the tool's other files from `tools.json` (#804, #805), plus the `optional/` files for a new project. **Update** must replace `safety.gs` together with `code.gs`, and never adds `optional/` files. Today it replaces only `code.gs`.                                 |
 | `gas-installer/`     | It uploads every `.gs` file in a tool's folder, so the copy arrives without a change there. It does not offer the three tools today. It also uploads its own manifest without the advanced services the classifier and ingester need, so they must not be added to it as it stands. |
 
 If `safety.gs` is missing from a project, the updated tool must fail before it changes anything. It must not carry on without protection.
+
+Each tool's `code.gs` and `safety.gs` (and the retention tool's `retention-logic.gs`) carry a contract version constant. At the start of every entry point the tool compares them and, on a mismatch, stops before it changes anything and logs `[contract-mismatch]`. An old `code.gs` or `retention-logic.gs` ignores `SAFETY_DEFAULTS=safe` and would still trash mail, so a mixed set of files must never run.
 
 | Option                                         | Assessment                                                                                                                           |
 | :--------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- |
@@ -233,6 +235,7 @@ var SAFETY_STARTING_SETTINGS = {
 }
 ```
 
+- The page writes each value into the `.gs` file with `JSON.stringify`, never by string concatenation, so a quote or newline in an owner's input cannot break the file or run as code. It rejects a non-string value.
 - Names and values are the same as the Script Properties in decision 1. Any other name is ignored, so a secret placed here has no effect. The page never asks for or writes the Gemini key.
 - The tool reads this file on each run and does not copy it into Script Properties, except for the saved `SAFETY_DEFAULTS`. A later edit on the page therefore takes effect on the next run.
 - A Script Property wins over the file. The page cannot see Script Properties, so its form must say that a property with the same name takes priority.
@@ -423,7 +426,7 @@ Besides the settings in decision 1, the shared code writes these. All are small,
 ## Consequences
 
 - The three tools can be changed in parallel, because names, defaults, columns and rules are fixed here.
-- A new install changes nothing in the account until its owner turns `DRY_RUN` off, and trashes nothing until they also turn `TRASH_ENABLED` on.
+- A new install changes nothing in the account until its owner turns `DRY_RUN` off (except a new pasted install with a hand-added trigger, which starts live; see Known gaps), and trashes nothing until they also turn `TRASH_ENABLED` on.
 - Existing installs stay as exposed as they are today until their owners opt in. Each README should explain how.
 - Undo exists only for safe installs, and only for 30 days.
 - Each live change on a safe install costs extra time for Sheet writes, which counts towards the 90 minutes a day of trigger runtime. The pilot (#810) should measure it.
@@ -436,7 +439,7 @@ Besides the settings in decision 1, the shared code writes these. All are small,
 
 ## Approval
 
-The maintainer approved these decisions on 2026-12-28. The pull request stays a draft until the maintainer has checked the final text.
+The maintainer approved these decisions on 2026-12-28. The maintainer has checked the final text.
 
 - [x] **1. Settings:** names, defaults and the scope preset. Domains cover subdomains, and `SCOPE_PRESET` wins over `UNPROCESSED_QUERY`.
 - [x] **2. Detection:** look for traces once, save the result, and treat an install with no trace as new.
