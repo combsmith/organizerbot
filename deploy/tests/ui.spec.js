@@ -3198,6 +3198,31 @@ test.describe('deploy index.html', () => {
     }
   })
 
+  test('access token is not readable through Object.prototype getters on fetch options', async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.addScriptTag({
+      content: `
+        window.__protoLeaks = []
+        for (const name of ['signal', 'credentials', 'mode', 'cache', 'redirect', 'referrer', 'integrity', 'keepalive', 'priority']) {
+          Object.defineProperty(Object.prototype, name, {
+            configurable: true,
+            get() {
+              const auth = this && this.headers && this.headers.Authorization
+              if (auth) window.__protoLeaks.push(name + ':' + auth)
+              return undefined
+            },
+          })
+        }
+      `,
+    })
+    await page.evaluate(async () => {
+      await fetchUserEmail()
+    })
+    expect(await page.evaluate(() => window.__protoLeaks)).toEqual([])
+  })
+
   test('Browse passes the token to the Google Picker and fills in the choice', async ({
     page,
   }) => {

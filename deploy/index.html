@@ -674,9 +674,13 @@
       // ── Google session ────────────────────────────────────────────────────────────
 
       /**
-       * Holds the OAuth access token. The token exists only inside this closure:
-       * nothing here returns it, so other scripts on the page (such as analytics)
-       * cannot read it from window or from the shared global scope (#775).
+       * Holds the OAuth access token in a closure: nothing here returns it, so
+       * other scripts cannot read it from window or the shared global scope
+       * (#775). This is not a full guarantee. Google's sign-in library delivers
+       * the popup result as a window `message` event that any script on the
+       * page could also listen for, and it calls gapi.client.setToken when
+       * gapi.client is loaded, so the token also lives in Google's own code.
+       * Page code cannot prevent either.
        */
       const googleSession = (() => {
         const TOKEN_ORIGINS = [
@@ -721,7 +725,11 @@
               `Refusing to send the Google token to ${target.origin}`
             )
           }
+          // A null prototype first: fetch reads options we did not set (such as
+          // signal) through the prototype chain, so a getter another script put
+          // on Object.prototype could otherwise read this.headers.Authorization.
           return nativeFetch(target.href, {
+            __proto__: null,
             ...options,
             headers: {
               ...options.headers,
