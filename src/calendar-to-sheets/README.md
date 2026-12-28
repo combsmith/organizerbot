@@ -5,7 +5,9 @@ Google Apps Script that syncs events from a user's primary Google Calendar into 
 Features:
 
 - Writes full event details (id, title, start, end, description, location, attendees) into a sheet row.
+- Writes one row per occurrence of a recurring event. Rows are matched on event ID plus start time.
 - Updates existing rows when an event changes (no duplicates).
+- Keeps notes you added in extra columns when an event moves, but only when both the old and the new time fall in the same sync chunk (a move across a chunk boundary deletes the old row and adds a new one). A non-recurring event adopts its existing row. An occurrence of a recurring event is paired with its old row only when it is the single removed row and single added row for that event; an occurrence cancelled in the same sync that another one is added looks like a move. In any unclear case the row is deleted and re-added, so the note is lost rather than attached to the wrong occurrence. A row is only removed when its start is inside the sync window (the window end is exclusive, like Google Calendar).
 - Removes rows when events are deleted from the calendar.
 
 ## Sync Process
@@ -45,8 +47,23 @@ Usage
 
 - The runnable Apps Script entry points live in `code.gs` and configuration values are in `config.gs`.
 - Configuration now supports multiple calendar->sheet mappings via `SYNC_CONFIGS` in `config.gs` (preferred). Legacy single mapping using `SPREADSHEET_ID`, `SHEET_NAME`, and `CALENDAR_ID` is still supported.
-- Use the GAS wrapper `syncCalendarToSheetGAS(startIso, endIso)` for a single mapping (legacy behavior) or `syncAllCalendarsToSheetsGAS(startIso, endIso)` to sync all mappings defined in `SYNC_CONFIGS`. Both functions accept optional `startIso`/`endIso` ISO timestamps.
+- Use the GAS wrapper `syncCalendarToSheetGAS(startIso, endIso)` for a single mapping (legacy behavior) or `syncAllCalendarsToSheetsGAS(startIso, endIso)` to sync all mappings defined in `SYNC_CONFIGS`. Both functions accept optional `startIso`/`endIso` ISO timestamps (or `Date` objects); any other value is ignored and the default is used.
+- To run on a schedule, point a time-driven trigger directly at `syncAllCalendarsToSheetsGAS`. No wrapper function is needed: the event object that triggers pass in is ignored and the sync resumes from its checkpoint.
 - The core, testable logic lives under `src/` (`eventToRow`, `syncCalendarToSheet`, etc.) and is exercised by the included Jest tests.
+
+## Sync window
+
+By default a sync ends at **now**, so **upcoming events are not included**. An event is added by the first sync that runs after it starts. To include upcoming events, run a sync with an explicit end date, for example `syncAllCalendarsToSheetsGAS('2026-01-01', '2026-12-31')`. The next scheduled run resets a checkpoint that is in the future and re-syncs from the beginning.
+
+## Sheet columns
+
+New sheets get this header row, in the same order as the data:
+
+`id`, `title`, `start`, `end`, `description`, `location`, `attendees`
+
+Existing sheets are not changed. If your sheet has the 11 headings written by an earlier version (`Event ID`, `Title`, … `Guests`), replace row 1 with the 7 headings above; the data rows are already in this order.
+
+Earlier versions also kept only one row per recurring event. Scheduled syncs add the missing occurrences from roughly the last year; to add older ones, clear the checkpoint and run a normal sync; this keeps your notes. `fullResyncCalendarToSheetGAS(0)` also works but deletes and rewrites every data row, including any notes you added in extra columns.
 
 ## Configuration
 
@@ -84,7 +101,7 @@ To find your **Calendar ID**: in Google Calendar, click the three-dot menu next 
 
 To prevent timeouts with large calendars, the script implements **checkpoint logic**:
 
-- **First run:** Syncs events from epoch to now when no checkpoint exists.
+- **First run:** Syncs events from epoch to now (upcoming events are not included) when no checkpoint exists.
 - **Subsequent runs:** Syncs only from the last sync time to present, processing only new/updated events based on the configured lookback window.
 - **Result:** Each sync is incremental and resumes from the last checkpoint.
 - **Full history sync:** Use `fullResyncCalendarToSheetGAS(0)` if you need to wipe and resync.
