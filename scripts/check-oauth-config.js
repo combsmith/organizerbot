@@ -196,9 +196,14 @@ function parseArgs(argv) {
       }
       requiredOrigins.push(next.trim())
       i += 1
-    } else if (arg === '--branding-url') {
-      const next = argv[i + 1]
-      if (next === undefined || next.startsWith('--') || !next.trim()) {
+    } else if (arg === '--branding-url' || arg.startsWith('--branding-url=')) {
+      const inline = arg !== '--branding-url'
+      const next = inline ? arg.slice('--branding-url='.length) : argv[i + 1]
+      if (
+        next === undefined ||
+        (!inline && next.startsWith('--')) ||
+        !next.trim()
+      ) {
         throw new Error('--branding-url requires a non-empty HTTPS URL.')
       }
       const url = next.trim()
@@ -206,7 +211,7 @@ function parseArgs(argv) {
         throw new Error(`--branding-url requires an HTTPS URL (${url}).`)
       }
       brandingUrls = [...(brandingUrls || []), url]
-      i += 1
+      if (!inline) i += 1
     } else if (arg === '--skip-network') {
       skipNetwork = true
     }

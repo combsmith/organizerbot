@@ -274,6 +274,26 @@ describe('check-oauth-config', () => {
       expect(fetched).toEqual([FORK_HOME, FORK_PRIVACY])
     })
 
+    it('accepts the --branding-url=<url> form', async () => {
+      const { result, fetched } = await runWithArgs([
+        `--branding-url=${FORK_HOME}`,
+        `--branding-url= ${FORK_PRIVACY} `,
+      ])
+      expect(result.exitCode).toBe(0)
+      expect(fetched).toEqual([FORK_HOME, FORK_PRIVACY])
+    })
+
+    it('rejects empty or non-HTTPS --branding-url=<url> values', () => {
+      expect(() => parseArgs(['--branding-url='])).toThrow(
+        '--branding-url requires a non-empty HTTPS URL.'
+      )
+      expect(() =>
+        parseArgs(['--branding-url=http://fork.example.com/'])
+      ).toThrow(
+        '--branding-url requires an HTTPS URL (http://fork.example.com/).'
+      )
+    })
+
     it('fetches nothing with --skip-network, with or without the flag', async () => {
       for (const argv of [[], ['--branding-url', FORK_HOME]]) {
         const { result, fetched } = await runWithArgs([
