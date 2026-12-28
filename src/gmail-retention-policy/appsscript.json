@@ -1,5 +1,6 @@
 {
   "timeZone": "America/New_York",
   "dependencies": {},
-  "exceptionLogging": "CLOUD"
+  "exceptionLogging": "CLOUD",
+  "runtimeVersion": "V8"
 }

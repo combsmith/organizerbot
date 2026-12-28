@@ -1,0 +1,165 @@
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+
+const SCRIPT_DIR = path.resolve(__dirname, '..')
+const read = (file) => fs.readFileSync(path.join(SCRIPT_DIR, file), 'utf8')
+
+/** Files named, in order, by the numbered list under "Files to paste". */
+function getReadmeFiles() {
+  const section = read('README.md').split('### Files to paste')[1] || ''
+  const list = section.split(/^#/m)[0]
+  return [...list.matchAll(/^\d+\. \[`([^`]+)`\]\(\.\/([^)]+)\)/gm)].map(
+    ([, name, link]) => {
+      expect(link).toBe(name)
+      return name
+    }
+  )
+}
+
+/**
+ * Evaluates the files the README says to paste in one shared global scope, as
+ * Apps Script does. `module` and `require` are deliberately absent.
+ */
+function loadPastedProject(services = {}) {
+  const context = vm.createContext({ ...services })
+  getReadmeFiles()
+    .filter((file) => file.endsWith('.gs'))
+    .forEach((file) => vm.runInContext(read(file), context, { filename: file }))
+  return context
+}
+
+function createServices(threadsForQuery = () => []) {
+  const label = { addToThreads: jest.fn() }
+  const triggerBuilder = {
+    timeBased: jest.fn(() => triggerBuilder),
+    everyHours: jest.fn(() => triggerBuilder),
+    create: jest.fn(),
+  }
+  return {
+    label,
+    triggerBuilder,
+    globals: {
+      Logger: { log: jest.fn() },
+      Session: {
+        getEffectiveUser: () => ({ getEmail: () => 'user@example.com' }),
+      },
+      GmailApp: {
+        search: jest.fn(threadsForQuery),
+        getUserLabelByName: jest.fn(() => label),
+        createLabel: jest.fn(() => label),
+        moveThreadsToTrash: jest.fn(),
+        moveThreadsToArchive: jest.fn(),
+      },
+      ScriptApp: {
+        getProjectTriggers: jest.fn(() => []),
+        deleteTrigger: jest.fn(),
+        newTrigger: jest.fn(() => triggerBuilder),
+      },
+    },
+  }
+}
+
+describe('gmail-retention-policy files pasted into Apps Script', () => {
+  test('README lists exactly the runtime files that ship in the folder', () => {
+    const shipped = fs
+      .readdirSync(SCRIPT_DIR)
+      .filter((file) => /\.(gs|js|json)$/.test(file))
+
+    expect([...getReadmeFiles()].sort()).toEqual(shipped.sort())
+  })
+
+  test('pasted files define every function code.gs calls', () => {
+    const code = read('code.gs')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+    const called = [
+      ...code.matchAll(/(?<!function\s+)(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g),
+    ].map(([, name]) => name)
+    expect(called).toEqual(
+      expect.arrayContaining(['getRetentionConfig', 'classifyAndTagThreads'])
+    )
+
+    const project = loadPastedProject()
+    const missing = called.filter((name) => typeof project[name] !== 'function')
+
+    expect(missing).toEqual([])
+  })
+
+  test('runGmailRetentionAutomation tags, trashes and archives when pasted', () => {
+    const thread = { getLastMessageDate: () => new Date('2025-01-01') }
+    const { globals, label } = createServices(() => [thread])
+    const project = loadPastedProject(globals)
+
+    project.runGmailRetentionAutomation()
+
+    const { classificationRules, executionRules } = project.getRetentionConfig()
+    const countAction = (action) =>
+      executionRules.filter((rule) => rule.action === action).length
+    expect(label.addToThreads).toHaveBeenCalledTimes(
+      classificationRules.length * 2
+    )
+    expect(globals.GmailApp.moveThreadsToTrash).toHaveBeenCalledTimes(
+      countAction('trash')
+    )
+    expect(globals.GmailApp.moveThreadsToArchive).toHaveBeenCalledTimes(
+      countAction('archive')
+    )
+  })
+
+  test('createHourlyTrigger schedules an entry point that exists when pasted', () => {
+    const { globals, triggerBuilder } = createServices()
+    const project = loadPastedProject(globals)
+
+    project.createHourlyTrigger()
+
+    const [handler] = globals.ScriptApp.newTrigger.mock.calls[0]
+    expect(typeof project[handler]).toBe('function')
+    expect(triggerBuilder.everyHours).toHaveBeenCalledWith(1)
+    expect(triggerBuilder.create).toHaveBeenCalledTimes(1)
+  })
+
+  test('retention-logic.gs is identical to the unit-tested src/index.js', () => {
+    // On failure, edit src/index.js and copy it over retention-logic.gs.
+    expect(read('retention-logic.gs')).toBe(read('src/index.js'))
+  })
+
+  test('manifest selects the V8 runtime the pasted code needs', () => {
+    expect(JSON.parse(read('appsscript.json')).runtimeVersion).toBe('V8')
+  })
+})
+
+describe('gmail-retention-policy README warning', () => {
+  // Join the quoted lines so the assertions do not depend on line wrapping.
+  const getWarning = () =>
+    (read('README.md').match(/> \[!WARNING\]\n(?:>.*\n)+/) || [''])[0]
+      .replace(/^> ?/gm, '')
+      .replace(/\s+/g, ' ')
+
+  test('states the same-run trashing, missing preview and rule review', () => {
+    const warning = getWarning()
+    expect(warning).toMatch(/same hourly run/)
+    expect(warning).toMatch(/no preview mode/)
+    expect(warning).toMatch(/review.*before.*`createHourlyTrigger\(\)`/i)
+  })
+
+  test.each([
+    ['Promotions', 'category:promotions', 90],
+    ['Social', 'category:social', 30],
+  ])('%s retention matches the sample rules', (name, category, days) => {
+    const project = loadPastedProject(createServices().globals)
+    const config = project.getRetentionConfig()
+    const { retentionTag } = config.classificationRules.find((rule) =>
+      rule.query.startsWith(category)
+    )
+    const execution = config.executionRules.find(
+      (rule) => rule.tag === retentionTag
+    )
+
+    expect(execution.action).toBe('trash')
+    expect(execution.query).toContain(`older_than:${days}d`)
+    expect(getWarning()).toMatch(
+      new RegExp(`${name}\\W+older than ${days} days`)
+    )
+  })
+})

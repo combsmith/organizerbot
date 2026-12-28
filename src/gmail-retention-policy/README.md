@@ -12,6 +12,37 @@ A lightweight, 2-Stage Google Apps Script engine that classifies incoming emails
 
 ## Setup
 
-1. Copy `code.gs`, `config.gs`, and `appsscript.json` to your Google Apps Script project.
-2. Edit `config.gs` to define your custom taxonomy search queries and retention rules.
-3. Run `createHourlyTrigger()` once to install the hourly background automation.
+> [!WARNING]
+> **This tool moves email to Trash.** It applies labels and trashes matching threads in the same hourly run, so a thread can be labeled and trashed before you ever see the label. There is no preview mode yet.
+>
+> With the sample rules in `config.gs`, it trashes:
+>
+> - **Promotions** older than 90 days
+> - **Social** older than 30 days
+>
+> Other sample rules also trash mail, after 30 days to 3 years. Review every entry in `classificationRules` and `executionRules` before running `createHourlyTrigger()`. Running `runGmailRetentionAutomation()` by hand trashes mail too.
+
+### Files to paste
+
+Create a project at [script.google.com](https://script.google.com/), then paste the full contents of each file, unmodified, in this order:
+
+1. [`config.gs`](./config.gs): add a script file named `config`.
+2. [`retention-logic.gs`](./retention-logic.gs): add a script file named `retention-logic`.
+3. [`code.gs`](./code.gs): replace the contents of the default `Code.gs`.
+4. [`appsscript.json`](./appsscript.json): turn on **Project Settings → Show "appsscript.json" manifest file in editor**, then replace its contents.
+
+The `src/` and `tests/` folders are for local development only. Do not paste them.
+
+### Configure and start
+
+1. Edit `getRetentionConfig()` in `config.gs` to define your own search queries and retention rules.
+2. Review the rules against the warning above.
+3. Run `createHourlyTrigger()` once to install the hourly background automation, and approve the Google authorization prompt.
+
+## Development
+
+`retention-logic.gs` is an exact copy of `src/index.js`, which the unit tests cover. After editing `src/index.js`, run this from the repository root (a test fails if the two files differ):
+
+```sh
+cp src/gmail-retention-policy/src/index.js src/gmail-retention-policy/retention-logic.gs
+```
