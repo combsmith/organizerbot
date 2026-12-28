@@ -108,7 +108,7 @@ OrganizerBot (formerly the Google Apps Script Productivity Suite) is a collectio
 
 ### 7. Adoption Safety Contract (proposed)
 
-**Decision:** gmail-ai-classifier, drive-ai-ingester and gmail-retention-policy will share one contract for preview, trash, protection and undo. New installs start in dry run with trash off. Existing installs keep today's behavior unless their owner opts in. This is awaiting maintainer approval and is not implemented yet.
+**Decision:** gmail-ai-classifier, drive-ai-ingester and gmail-retention-policy will share one contract for preview, trash, protection and undo. New installs start in dry run with trash off. Existing installs keep today's behavior unless their owner opts in, with two exceptions: an existing install with no detectable trace gets safe defaults, and a new pasted install with a hand-added trigger starts live (see the ADR's Known gaps). This is awaiting maintainer approval and is not implemented yet.
 
 **Record:** [ADR 0002: Adoption safety contract](adr/0002-adoption-safety-contract.md). It records the settings and their defaults, how a new install is told from an existing one, where the shared code lives, the review Sheet and journal, the dry-run rules, and what pause and uninstall remove.
 

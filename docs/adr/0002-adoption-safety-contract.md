@@ -86,8 +86,8 @@ Settings are Script Properties with the same names in every tool. A setting's va
 **What each setting does**
 
 - **`DRY_RUN`**: [decision 6](#6-dry-run).
-- **`TRASH_ENABLED=false`**: a thread that would be trashed gets the label `Review` and otherwise stays where it is. A file that would be trashed moves to a folder named `Review` directly under the ingester's root. Later runs skip anything in either place.
-- **`PROTECTED_SENDERS`**: compared with the `From` address of every message in the thread, ignoring case. A match blocks archive and trash for the whole thread, on every code path. The thread also does not get the `Review` label. Adding other labels is still allowed.
+- **`TRASH_ENABLED=false`**: a thread that would be trashed gets the label `OrganizerBot/Review` and otherwise stays where it is. A file that would be trashed moves to a folder named `OrganizerBot Review` directly under the ingester's root. The names are ones only this tool uses, so an owner's own `Review` label or folder is never mistaken for them. Runs skip anything held back this way while `TRASH_ENABLED` is off. When the owner turns `TRASH_ENABLED` on, held-back items are evaluated again like any other item, and the hold is removed from those that are trashed or found to need no action.
+- **`PROTECTED_SENDERS`**: compared with the `From` address of every message in the thread, ignoring case. A match blocks archive and trash for the whole thread, on every code path. The thread also does not get the `OrganizerBot/Review` label. Adding other labels is still allowed.
 - **`PROTECTED_LABELS`**: matches the named label and labels nested under it, ignoring case. The label is never removed, and a thread carrying it is never archived or trashed. A name that matches no label is logged on each run.
 - If a thread's senders or labels cannot be read, the thread counts as protected.
 - **`RETENTION_PURGE_ENABLED`**: when off, `purgeExpiredEmailsByRetentionPolicy()` does nothing, even when run by hand or by an older trigger. When on, it still obeys `DRY_RUN`, `TRASH_ENABLED` and protection.
@@ -107,7 +107,8 @@ Settings are Script Properties with the same names in every tool. A setting's va
 - `test-label` covers threads carrying `SCOPE_TEST_LABEL`. If that name is empty or no such label exists, nothing is processed.
 - `custom` uses `UNPROCESSED_QUERY`. If that is empty, nothing is processed.
 - **When both are set, `SCOPE_PRESET` wins**, and the tool logs that `UNPROCESSED_QUERY` is being ignored. `custom` is the only preset that reads it. On a safe install the default preset also wins, so an owner who wants their own query sets `SCOPE_PRESET=custom`.
-- The preset limits both searches in `processEmailsWithAiClassifier`, including the second one for unread inbox mail. A function run by hand with a query typed by the owner uses that query. The purge has its own query and its own switch.
+- On opt-in (`SAFETY_DEFAULTS=safe` set on an existing install), an existing non-empty `UNPROCESSED_QUERY` with no `SCOPE_PRESET` is treated as `SCOPE_PRESET=custom`, so the owner's query keeps working. Only an install with neither gets `new-mail`.
+- The preset limits both searches in `processEmailsWithAiClassifier`, including the second one for unread inbox mail. It also limits the functions with built-in queries, `sweepAllUnreadInboxEmails` and `runMissedEmailsSweep`. A function run by hand with a query typed by the owner uses that query. The purge has its own query and its own switch.
 
 | Option                                      | Assessment                                                                                                          |
 | :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------ |
@@ -137,45 +138,48 @@ The retention tool has no preset because each of its rules is already a search t
 
 ### 2. New or existing install
 
-**The rule.** Every function that changes something, or that creates or removes a trigger, first works out `SAFETY_DEFAULTS`:
+**The rule.** Every public entry point, whether or not it changes anything (including reporting functions such as `auditEmailClassifications()`), first works out `SAFETY_DEFAULTS`, before it writes any property or creates or removes a trigger:
 
 1. If `SAFETY_DEFAULTS` is set as a Script Property, use it. Look no further.
 2. Otherwise, if the starting settings file sets it, use that value.
-3. Otherwise, if there is **any trace of earlier use**, the value is `legacy`.
-4. Otherwise the value is `safe`.
+3. Otherwise, if any other `SAFETY_*` Script Property exists, or the User Property mirror `SAFETY_DEFAULTS_MIRROR` says `safe`, the install was safe before and the value is `safe`. Losing or blanking the one property must not turn a safe install live.
+4. Otherwise, if there is **any trace of earlier use**, the value is `legacy`.
+5. Otherwise the value is `safe`.
 
-The result of steps 2 to 4 is saved to the Script Property **before anything else happens**, including creating or deleting a trigger. If a check throws or the save fails, the function stops, changes nothing and logs why. The next run tries again.
+The result of steps 2 to 5 is saved to the Script Property, and mirrored to the User Property `SAFETY_DEFAULTS_MIRROR`, **before anything else happens**, including creating or deleting a trigger. If a check throws or the save fails, the function stops, changes nothing and logs why. The next run tries again.
 
 **What counts as a trace**
 
-| Trace                                         | Classifier                                                                                                                                                       | Retention tool                                                                                   | Ingester                                                                            |
-| :-------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
-| A trigger for one of the tool's own functions | `processEmailsWithAiClassifier`, `purgeExpiredEmailsByRetentionPolicy`, `auditEmailClassifications`                                                              | `runGmailRetentionAutomation`                                                                    | `processDriveFilesWithAiIngester`                                                   |
-| A property only the tool itself writes        | `GEMINI_BACKOFF_UNTIL`, `GEMINI_BACKOFF_FAILURES`, `SECONDARY_SWEEP_OFFSET`, `AUDIT_CLASSIFICATIONS_OFFSET`, `RETENTION_PURGE_OFFSET`, `GITHUB_SYNC_LAST_STATUS` | None                                                                                             | Any name starting `DRIVE_INGESTER_PENDING_`, or `DRIVE_INGESTER_CONTINUATION_TOKEN` |
-| A `config.gs` from before this contract       | Not used                                                                                                                                                         | `getRetentionConfig()` returns no `safetyContract` field. New copies return `safetyContract: 1`. | Not used                                                                            |
+| Trace                                         | Classifier                                                                                                                                                       | Retention tool                                                                                                                                                              | Ingester                                                                            |
+| :-------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| A trigger for one of the tool's own functions | `processEmailsWithAiClassifier`, `purgeExpiredEmailsByRetentionPolicy`, `auditEmailClassifications`                                                              | `runGmailRetentionAutomation`                                                                                                                                               | `processDriveFilesWithAiIngester`                                                   |
+| A property only the tool itself writes        | `GEMINI_BACKOFF_UNTIL`, `GEMINI_BACKOFF_FAILURES`, `SECONDARY_SWEEP_OFFSET`, `AUDIT_CLASSIFICATIONS_OFFSET`, `RETENTION_PURGE_OFFSET`, `GITHUB_SYNC_LAST_STATUS` | None                                                                                                                                                                        | Any name starting `DRIVE_INGESTER_PENDING_`, or `DRIVE_INGESTER_CONTINUATION_TOKEN` |
+| A `config.gs` from before this contract       | Not used                                                                                                                                                         | `getRetentionConfig()` returns no `safetyContract` field. New copies return `safetyContract: 1`. This counts only together with a trigger; alone it stops the run (case B). | Not used                                                                            |
 
 Properties a person types in are **not** traces. `GEMINI_API_KEY`, `DRIVE_ROOT_FOLDER_ID`, `NOTE_LOG_SHARDING` and `CUSTOM_NOTE_PATHS` can all be set on a new install before its first run. This differs from the analyst's proposal on #788, which listed the last two.
 
-The `config.gs` trace works for the retention tool because its rules live in that file. An owner who updates keeps their own `config.gs` and replaces the other files. The other two tools keep settings in Script Properties, so their `config.gs` is replaced on update and says nothing.
+The `config.gs` trace works for the retention tool because its rules live in that file. Editing `getRetentionConfig()` is a README setup step, so a missing `safetyContract` field can also come from a new owner pasting over it. When that field is the **only** evidence and there is no trigger, the run stops, changes nothing, logs why and asks the owner to set `SAFETY_DEFAULTS` to `safe` or `legacy`. An owner who updates keeps their own `config.gs` and replaces the other files. The other two tools keep settings in Script Properties, so their `config.gs` is replaced on update and says nothing.
 
 **Worked cases**
 
-| #   | Case                                                                                                                                                     | What happens                                                                                                                                                                                                                                                                                             | Result   |
-| :-- | :------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------- |
-| A   | Existing install with triggers, any tool                                                                                                                 | The next triggered run finds its own trigger and saves `legacy`. Behaviour does not change.                                                                                                                                                                                                              | `legacy` |
-| B   | Existing retention tool run by hand: no trigger, no Script Properties                                                                                    | The owner updates the code and keeps their `config.gs`. It has no `safetyContract` field, so the next run saves `legacy`.                                                                                                                                                                                | `legacy` |
-| C   | New install that has just created its own trigger                                                                                                        | The install function runs the rule first, finds no trace, saves `safe`, and then creates the trigger. Later runs stop at step 1 and never look at the trigger.                                                                                                                                           | `safe`   |
-| D   | Existing install whose owner opts in                                                                                                                     | The owner sets `SAFETY_DEFAULTS=safe`. From the next run every unset setting uses its safe default: dry run on, trash off, purge off. Settings the owner had set keep their values. An old purge trigger still fires and does nothing. Setting the property back to `legacy` restores the old behaviour. | `safe`   |
-| E   | Existing install whose owner wants only protection                                                                                                       | The owner sets `PROTECTED_SENDERS` and nothing else. Protection applies and all else stays as it is today.                                                                                                                                                                                               | `legacy` |
-| F   | New install from the setup page                                                                                                                          | The starting settings file says `safe`. No trace is consulted.                                                                                                                                                                                                                                           | `safe`   |
-| G   | Existing install whose first act after updating is `pauseAll()`, `uninstall()` or a stop function                                                        | The rule runs before the triggers are deleted, so the evidence is still there.                                                                                                                                                                                                                           | `legacy` |
-| H   | Existing install with no trace: a classifier or ingester run only by hand, or a retention tool whose `config.gs` was replaced or merged with the new one | Nothing separates it from a new install, so it gets the safe defaults. The log says so and names the property that restores the old behaviour.                                                                                                                                                           | `safe`   |
+| #   | Case                                                                                                           | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Result   |
+| :-- | :------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------- |
+| A   | Existing install with triggers, any tool                                                                       | The next triggered run finds its own trigger and saves `legacy`. Behaviour does not change.                                                                                                                                                                                                                                                                                                                                                                                                                            | `legacy` |
+| B   | Existing retention tool run by hand: no trigger, no Script Properties                                          | The owner updates the code and keeps their `config.gs`. It has no `safetyContract` field and there is no trigger, so the run stops and asks the owner to set `SAFETY_DEFAULTS`. With a trigger it saves `legacy`.                                                                                                                                                                                                                                                                                                      | `legacy` |
+| C   | New install that has just created its own trigger                                                              | The install function runs the rule first, finds no trace, saves `safe`, and then creates the trigger. Later runs stop at step 1 and never look at the trigger.                                                                                                                                                                                                                                                                                                                                                         | `safe`   |
+| D   | Existing install whose owner opts in                                                                           | The owner sets `SAFETY_DEFAULTS=safe`. From the next run every unset setting uses its safe default: dry run on, trash off, purge off, journal and undo on, whole-thread age check, separate purge trigger. Settings the owner had set keep their values. An existing `UNPROCESSED_QUERY` is read as `SCOPE_PRESET=custom`. An ingester with no root folder stops doing anything until one is set. An old purge trigger still fires and does nothing. Setting the property back to `legacy` restores the old behaviour. | `safe`   |
+| E   | Existing install whose owner wants only protection                                                             | The owner sets `PROTECTED_SENDERS` and nothing else. Protection applies and all else stays as it is today.                                                                                                                                                                                                                                                                                                                                                                                                             | `legacy` |
+| F   | New install from the setup page                                                                                | The starting settings file says `safe`. No trace is consulted.                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `safe`   |
+| G   | Existing install whose first act after updating is `pauseAll()`, `uninstall()` or a stop function              | The rule runs before the triggers are deleted, so the evidence is still there.                                                                                                                                                                                                                                                                                                                                                                                                                                         | `legacy` |
+| I   | Safe install whose owner clears Script Properties or blanks `SAFETY_DEFAULTS`, with its trigger still in place | Step 3 finds another `SAFETY_*` property or the User Property mirror and saves `safe` again. The trigger is not read as a trace.                                                                                                                                                                                                                                                                                                                                                                                       | `safe`   |
+| J   | First manual run of a reporting function such as `auditEmailClassifications()` on a new install                | Detection runs first, before the function writes `AUDIT_CLASSIFICATIONS_OFFSET`, so that write is not read as a trace.                                                                                                                                                                                                                                                                                                                                                                                                 | `safe`   |
+| H   | Existing install with no trace: a classifier or ingester run only by hand                                      | Nothing separates it from a new install, so it gets the safe defaults. The log says so and names the property that restores the old behaviour.                                                                                                                                                                                                                                                                                                                                                                         | `safe`   |
 
 **Known gaps**
 
 - **Case H breaks "existing installs do not change".** It affects only installs with no trigger and no saved state. The change is a dry run instead of a live one, so nothing is lost. The update steps in each README will tell owners who run a tool by hand to set `SAFETY_DEFAULTS=legacy` before updating.
-- **A trigger added by hand in the Apps Script editor before any function has run** makes a new pasted install look like case A, so it would start live. Each README must say to use the tool's install function. Setup-page installs are not affected.
-- **A new project that is given an old retention `config.gs`** counts as existing.
+- **A trigger added by hand in the Apps Script editor before any function has run** makes a new pasted install look like case A, so it would start live. This is documented, not prevented: the maintainer decided that an existing install with a trigger keeps today's behaviour, and no code can tell a hand-added trigger from an older one. Each README must say to use the tool's install function. Setup-page installs are not affected. The maintainer must accept this in the [Approval](#approval) list.
+- **A new project that is given an old retention `config.gs`** and has a trigger counts as existing. Without a trigger the run stops and asks (case B).
 
 | Option                                                             | Assessment                                                                                                       |
 | :----------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
@@ -191,7 +195,8 @@ The `config.gs` trace works for the retention tool because its rules live in tha
 - One Jest test compares each copy with the source, byte for byte. The source ends with the usual `typeof module` guard, so nothing needs stripping. This is how `retention-logic.gs` works today.
 - To update the copies, edit the source and copy it over all three. The test's failure message gives the command.
 - The shared file takes Apps Script services as parameters and reads no globals. Its top-level names all start with `safety`, so they cannot clash with a tool's own.
-- `pauseAll()`, `resumeAll()`, `uninstall()` and `undoRun(runId)` are thin functions in each tool's `code.gs`. They pass in the services and the tool's own details, such as its trigger functions.
+- All `SpreadsheetApp` code and the Gmail advanced-service untrash call live in a second file, `safety-sheet.gs`, kept as an exact copy in each tool folder in the same way. Only safe installs add this file (the setup page uploads it for new projects; the READMEs list it for owners who opt in). An existing project therefore never gains the Sheets scope. If a safe run finds `safety-sheet.gs` missing, it changes nothing and logs why. The source is `src/safety/sheet.js`, covered by the same byte-for-byte test.
+- `pauseAll()`, `resumeAll()`, `uninstall()` and `undoRun(runId)` are thin functions in each tool's `code.gs`. They pass in the services and the tool's own details, such as its trigger functions. `undoRun()` also has a no-argument form (decision 5).
 - #798 adds the source and the three copies, and lists the new file in the retention tool's README, because an existing test requires every shipped file to be listed there.
 
 | Route to the project | How `safety.gs` arrives                                                                                                                                                                                                                                                             |
@@ -241,11 +246,11 @@ var SAFETY_STARTING_SETTINGS = {
 
 **Storage.** Each install has one Google Sheet, named `OrganizerBot Review - <tool name>`. The tool creates it the first time it is needed and saves its ID in `SAFETY_SHEET_ID`. It belongs to the account owner and holds subjects, senders and file names. The tool never shares it.
 
-| Tab       | Contents                                                                                                       | Limit                            |
-| :-------- | :------------------------------------------------------------------------------------------------------------- | :------------------------------- |
-| `Plan`    | One row per item a dry run has looked at. A changed item updates its row.                                      | 10,000 rows                      |
-| `Journal` | One row per item per live run, written before the change                                                       | 30 days, and at most 50,000 rows |
-| `Runs`    | One row per run that planned or changed something: run ID, time, function, mode, counts, Gemini requests, note | 30 days                          |
+| Tab       | Contents                                                                                                       | Limit                                |
+| :-------- | :------------------------------------------------------------------------------------------------------------- | :----------------------------------- |
+| `Plan`    | One row per item a dry run has looked at. A changed item updates its row.                                      | 10,000 rows                          |
+| `Journal` | One row per item per live run, written before the change                                                       | 30 days; a full tab starts a new one |
+| `Runs`    | One row per run that planned or changed something: run ID, time, function, mode, counts, Gemini requests, note | 30 days                              |
 
 `Plan` and `Journal` have the same columns:
 
@@ -260,13 +265,15 @@ var SAFETY_STARTING_SETTINGS = {
 | 7   | Link        | Opens the item                                                                                                                  |
 | 8   | Title       | Subject or file name                                                                                                            |
 | 9   | From        | Sender of the first message; empty for files                                                                                    |
-| 10  | Action      | What will change, in plain words, such as `Add label Review`                                                                    |
+| 10  | Action      | What will change, in plain words, such as `Add label OrganizerBot/Review`                                                       |
 | 11  | Reason      | The rule, protection entry or AI result behind it                                                                               |
 | 12  | Before      | Original state as JSON. Thread: label names, in inbox, in trash, unread, category tab. File: name, parent folder IDs, in trash. |
 | 13  | After       | Intended state, in the same form                                                                                                |
 | 14  | Status      | `Plan`: `planned`, `no change`, `failed`. `Journal`: `pending`, `done`, `failed`, `undone`, `not undone`.                       |
 | 15  | Note        | Error text, or why an item could not be undone                                                                                  |
 | 16  | Fingerprint | `Plan` only: used to skip unchanged items ([decision 6](#6-dry-run))                                                            |
+| 17  | AI result   | `Plan` only: the stored Gemini answer, so later runs recompute the action without a new request                                 |
+| 18  | Prior state | The item's description and `ai_*` properties (files), and label state on every message (threads), so undo can restore them      |
 
 Subjects, senders and file names come from other people. They are written as plain text so that one starting with `=` cannot run as a formula. Undo reads only the Before and After columns.
 
@@ -280,19 +287,23 @@ If step 1 fails for any reason, the changes are not made. If a run dies between 
 
 **Size**
 
-- At the start of a live run, `Journal` rows older than 30 days are removed. That is also how long Gmail and Drive keep trash, so 30 days is the undo window for every kind of change.
-- Newer rows are never removed. If `Journal` reaches 50,000 rows, live runs stop making changes and log the reason until older rows age out.
+- At the start of a live run, `Journal` tabs whose rows are all older than 30 days are removed whole. That is also how long Gmail and Drive keep trash, so 30 days is the undo window for every kind of change.
+- Newer rows are never removed. When the current `Journal` tab reaches 50,000 rows, the tool starts a new tab (`Journal 2`, and so on) instead of stopping. Live runs stop only near Google's 10 million cell limit for a Sheet, and log the reason. A busy retention backlog (up to 50 threads per rule every hour) therefore never halts a tool for weeks.
 - `Plan` rows are not removed by age, because that would send old items to Gemini again. When `Plan` is full, dry runs stop adding items and say so in the log. The owner can delete rows to preview those items again.
 
 **Undo.** `undoRun(runId)` is started by the owner, works while `DRY_RUN` is on, and works after `uninstall()`.
 
+- **No-argument form.** The editor's Run button passes no arguments, so `undoRun()` with none reads the run ID from the Script Property `SAFETY_UNDO_RUN_ID`. If that is unset, it logs the recent run IDs from `Runs` and changes nothing.
 - It pauses the tool first. Otherwise the next trigger could repeat the same changes. The owner changes the settings and then runs `resumeAll()`.
-- It reverses only what the tool changed: labels, inbox, trash, unread and category state, file name and parent folder. If the owner has changed that part of the item since, it is left alone and marked `not undone` with a reason.
+- It takes the user lock and waits up to 30 seconds. A change holds that lock from its `pending` row until its final status, so undo cannot read the journal between a row and its change. If the lock is not available, undo changes nothing and says so.
+- Runs are undone newest first. An item whose state differs from After is compared with later journal rows: if a later run changed it, that run must be undone first, which tells a later run's change from an owner edit.
+- It reverses only what the tool changed: labels (state recorded on every message of a thread), inbox, trash, unread and category state, file name and parent folder, and for files the description and `ai_*` properties. Restoring the description removes the `[AI_INDEXED]` tag, so the ingester processes the file again after `resumeAll()`. If the owner has changed that part of the item since, it is left alone and marked `not undone` with a reason.
+- Taking mail out of the trash uses the Gmail advanced service, because `GmailThread` has no documented untrash method. It is called from `safety-sheet.gs`, so existing installs never need it. #799 must confirm this in a live project.
 - It never archives a protected thread.
 - A second undo of the same run does nothing, because its rows are already `undone` or `not undone`.
 - It does not reverse GitHub notes, copies of attachments saved to Drive, Gmail filters, or description tags on files. `Runs` notes when a run did any of these.
 
-**Overlapping runs.** Sheet writes, status updates and pruning take the **user lock**, only for as long as the write lasts. The classifier and the ingester already hold the **script lock** for a whole run, and the purge takes none. A separate lock means a journal write inside a locked run cannot block itself or release the outer lock. Code may take the user lock while holding the script lock, never the other way round. Rows are found by Entry ID, never by a remembered row number. If the lock is not available within 10 seconds, the write counts as failed and the change is not made.
+**Overlapping runs.** Sheet writes, status updates and pruning take the **user lock**. A change, from its `pending` row to its final status, holds it for that whole span, so the lock also covers the item change itself. The classifier and the ingester already hold the **script lock** for a whole run, and the purge takes none. A separate lock means a journal write inside a locked run cannot block itself or release the outer lock. Code may take the user lock while holding the script lock, never the other way round. Rows are found by Entry ID, never by a remembered row number. If the lock is not available within 10 seconds, the write counts as failed and the change is not made.
 
 The user lock separates runs by the same Google account. An install is expected to have one owner who creates its triggers.
 
@@ -302,31 +313,36 @@ The user lock separates runs by the same Google account. An install is expected 
 
 **OAuth scopes**
 
-| Tool           | Scopes today                                                                         | Gains                                                              |
-| :------------- | :----------------------------------------------------------------------------------- | :----------------------------------------------------------------- |
-| Classifier     | Worked out by Google from the code                                                   | `https://www.googleapis.com/auth/spreadsheets`                     |
-| Retention tool | Worked out by Google from the code                                                   | `https://www.googleapis.com/auth/spreadsheets`                     |
-| Ingester       | Listed in `appsscript.json`: Drive, Docs, email address, external requests, triggers | `https://www.googleapis.com/auth/spreadsheets`, added to that list |
-| Setup page     | Unchanged                                                                            | None                                                               |
+| Tool           | Scopes today                                                                         | Gains                                                                                       |
+| :------------- | :----------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ |
+| Classifier     | Worked out by Google from the code                                                   | `https://www.googleapis.com/auth/spreadsheets`, only in projects that add `safety-sheet.gs` |
+| Retention tool | Worked out by Google from the code                                                   | `https://www.googleapis.com/auth/spreadsheets`, only in projects that add `safety-sheet.gs` |
+| Ingester       | Listed in `appsscript.json`: Drive, Docs, email address, external requests, triggers | `https://www.googleapis.com/auth/spreadsheets`, added to that list only for safe installs   |
+| Setup page     | Unchanged                                                                            | None                                                                                        |
 
-**This affects existing installs.** Google works out scopes from the code, whether or not the install uses the Sheet. After updating the classifier or the retention tool, the owner has to run a function once in the editor and approve the new scope. Until then its triggered runs can fail. An ingester updated without its new manifest keeps its old scopes, which is enough for a legacy install. Each README's update steps must say this.
+**Existing installs gain no scope.** Google works out scopes from the code in the project. Because every `SpreadsheetApp` reference is in `safety-sheet.gs`, which only safe installs add, an existing project is unchanged and its triggers keep running. An owner who opts in adds the file and approves the new scope once; each README's opt-in steps must say this. An ingester updated without its new manifest keeps its old scopes, which is enough for a legacy install. A safe run with the file missing changes nothing.
 
-| Option                                         | Assessment                                                                                                       |
-| :--------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
-| Execution log                                  | No new scope, but hard to find, and entries disappear after some days.                                           |
-| Script Properties                              | No new scope, but 9 KB per value and 500 KB per project are too small, and the ingester already uses most of it. |
-| Gmail labels and Drive file properties         | Stored on the item, but writing them is itself a change, so they cannot be used for a preview.                   |
-| **One Sheet per install (chosen)**             | The owner can read, sort and filter it, and it holds both the preview and the journal. It costs one new scope.   |
-| Lock: the script lock for each write           | Already held by the runs that would need it, so nested use must be tracked in each tool.                         |
-| Lock: the script lock for every whole run      | A weekly purge that meets a long classifier run would be skipped for a week.                                     |
-| **Lock: the user lock, held briefly (chosen)** | Independent of the existing locks. No tool uses it today.                                                        |
+**Still needs a live test (#799, #800):** that a Sheet write is readable after `flush()`; what a triggered run does before the new scope is approved; and the Gmail untrash call.
+
+| Option                                                 | Assessment                                                                                                                             |
+| :----------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
+| Execution log                                          | No new scope, but hard to find, and entries disappear after some days.                                                                 |
+| Script Properties                                      | No new scope, but 9 KB per value and 500 KB per project are too small, and the ingester already uses most of it.                       |
+| Gmail labels and Drive file properties                 | Stored on the item, but writing them is itself a change, so they cannot be used for a preview.                                         |
+| **One Sheet per install (chosen)**                     | The owner can read, sort and filter it, and it holds both the preview and the journal. It costs one new scope, for safe installs only. |
+| Sheets API with the `drive` scope                      | No new scope for the tool, but the code is more complex and the `drive` scope is broader than needed.                                  |
+| `SpreadsheetApp` in the main files                     | Simple, but every existing project gains the Sheets scope on update and its triggers can fail until re-approved.                       |
+| **`SpreadsheetApp` only in a safe-only file (chosen)** | Keeps "existing installs do not change" true for scopes.                                                                               |
+| Lock: the script lock for each write                   | Already held by the runs that would need it, so nested use must be tracked in each tool.                                               |
+| Lock: the script lock for every whole run              | A weekly purge that meets a long classifier run would be skipped for a week.                                                           |
+| **Lock: the user lock, held briefly (chosen)**         | Independent of the existing locks. No tool uses it today.                                                                              |
 
 ### 6. Dry run
 
 While `DRY_RUN` is on, a run may write only:
 
 - the review Sheet: creating it, and its `Plan` and `Runs` tabs;
-- these Script Properties: `SAFETY_DEFAULTS`, `SAFETY_SHEET_ID`, `SAFETY_SCOPE_START`, `SAFETY_DRY_RUN_CURSOR`, and the existing `GEMINI_BACKOFF_UNTIL` and `GEMINI_BACKOFF_FAILURES`.
+- these Script Properties: `SAFETY_DEFAULTS`, `SAFETY_SHEET_ID`, `SAFETY_SCOPE_START`, `SAFETY_DRY_RUN_CURSOR`, `SAFETY_DAILY_COUNTERS`, and the existing `GEMINI_BACKOFF_UNTIL` and `GEMINI_BACKOFF_FAILURES`. The classifier's own `CacheService` entries (AI results and retry counts) are also allowed, because they expire and change nothing in the account.
 
 It creates **no labels, no folders and no GitHub notes**. It also makes no Gmail filters, sends no email (including the classifier's audit digest), saves no attachments, sets no file descriptions or properties, marks nothing read, and moves nothing between tabs. The ingester's pending queue and saved position are left alone. This holds for every entry point and wins over options passed in code, such as `dryRun: false` in `sweepAllUnreadInboxEmails`. Install and lifecycle functions still create and remove triggers, and `undoRun` still works, because the owner runs those on purpose.
 
@@ -336,13 +352,15 @@ If a rule depends on an earlier step, the plan works it out. The retention tool 
 
 - for a thread, its ID and the ID of its newest message;
 - for a file, its ID, name, parent folder, and content checksum, or last-modified time where Drive gives no checksum;
-- for both, a hash of the settings that shape the result: model, prompt rules, taxonomy or domain profile, and tool version.
+- for both, a hash of the settings that shape what is **sent to Gemini**: model, prompt rules, taxonomy or domain profile, and tool version.
 
-Before calling Gemini, a dry run looks the item up in `Plan`. If the fingerprint matches, the item is not sent. The run then moves on to later items instead of stopping at the first page, because a dry run adds no `Processed` label and the search keeps returning the same threads. Its position is kept in `SAFETY_DRY_RUN_CURSOR`. An item that fails is tried in at most 3 runs, counted in its Note column, then left as `failed`.
+The fingerprint does not cover protection, trash, age or scope settings. The AI result is stored in column 17. On every dry run the action, protection, trash and age rules are recomputed from that stored result with no request, so a preview follows the owner's edits (for example adding a sender to `PROTECTED_SENDERS`) without sending everything to Gemini again.
+
+Before calling Gemini, a dry run looks the item up in `Plan`. If the fingerprint matches, the item is not sent. The run then moves on to later items instead of stopping at the first page, because a dry run adds no `Processed` label and the search keeps returning the same threads. Its position is kept in `SAFETY_DRY_RUN_CURSOR`, a JSON map keyed by entry point and search (for the retention tool, by rule). The same map is used for paging in live retention runs (#800 criterion 4). An item that fails is tried in at most 3 runs, counted in its Note column, then left as `failed`.
 
 **Limit.** One dry run makes at most **20 requests to Gemini**, counting retries and fallback models. The run ends when it reaches the limit. It looks at no more than 250 items. Items are counted when they are looked at, not when they are filed, which fixes the ingester bug where its 10-file limit never applies in a dry run. The retention tool makes no Gemini requests.
 
-The limit is per run, so a large backlog is worked through over many runs. The total is bounded by the 10,000-row `Plan` limit and by skipping unchanged items.
+The limit is per run, so a large backlog is worked through over many runs. On a safe install each tool also has **daily caps**, counted in `SAFETY_DAILY_COUNTERS`: 200 Gemini requests, 2,000 items looked at, and 30 minutes of run time. A run that meets a cap ends and logs it. They keep a 5-minute classifier trigger inside the 90-minute daily trigger allowance and the Gmail read quota, which are shared with the owner's other scripts. Beyond these caps the ADR sets no total limit: changed items are sent again, so total requests follow the rate of change in the account, and unchanged items are skipped.
 
 When the owner turns `DRY_RUN` off, live runs classify each item again and pay for one more request. The answer can differ from the plan. The journal records what was done.
 
@@ -382,13 +400,16 @@ All three work on safe and legacy installs. They run the detection rule first (c
 
 Besides the settings in decision 1, the shared code writes these. All are small, so they fit beside the ingester's queue.
 
-| Script Property            | Purpose                                                             |
-| :------------------------- | :------------------------------------------------------------------ |
-| `SAFETY_SCOPE_START`       | Start time for the `new-mail` preset                                |
-| `SAFETY_SHEET_ID`          | ID of the review Sheet                                              |
-| `SAFETY_DRY_RUN_CURSOR`    | Where the next dry run continues                                    |
-| `SAFETY_PAUSED`            | Trigger functions to restore; its presence means the tool is paused |
-| `SAFETY_TRIGGER_SCHEDULES` | Schedule used for each of the tool's triggers                       |
+| Script Property                          | Purpose                                                             |
+| :--------------------------------------- | :------------------------------------------------------------------ |
+| `SAFETY_SCOPE_START`                     | Start time for the `new-mail` preset                                |
+| `SAFETY_SHEET_ID`                        | ID of the review Sheet                                              |
+| `SAFETY_DRY_RUN_CURSOR`                  | Where the next dry run continues                                    |
+| `SAFETY_PAUSED`                          | Trigger functions to restore; its presence means the tool is paused |
+| `SAFETY_TRIGGER_SCHEDULES`               | Schedule used for each of the tool's triggers                       |
+| `SAFETY_DAILY_COUNTERS`                  | Gemini requests, items and run time used today                      |
+| `SAFETY_UNDO_RUN_ID`                     | Run ID read by the no-argument `undoRun()`                          |
+| `SAFETY_DEFAULTS_MIRROR` (User Property) | Copy of `SAFETY_DEFAULTS` that survives a Script Property reset     |
 
 ## Consequences
 
@@ -416,7 +437,8 @@ The maintainer is asked to approve these decisions on the pull request. It stays
 - [ ] **6. Dry run:** the list of allowed writes, and at most 20 Gemini requests per run.
 - [ ] **7. Lifecycle:** what `pauseAll()`, `resumeAll()` and `uninstall()` remove and leave.
 
-Two points are exceptions to "existing installs do not change" and need a clear yes or no:
+Three points are exceptions to "existing installs do not change" and need a clear yes or no:
 
 - [ ] **Case H:** an existing install with no trigger and no saved state starts in dry run after updating, unless its owner first sets `SAFETY_DEFAULTS=legacy`.
-- [ ] **New scope:** owners of an existing classifier or retention tool must approve access to Google Sheets once after updating, even if they do not opt in.
+- [ ] **Hand-added trigger:** a new pasted install whose owner adds a trigger by hand before any function has run is read as existing and starts live. The READMEs must say to use the install function.
+- [ ] **Safe-only sheet file:** all `SpreadsheetApp` code lives in `safety-sheet.gs`, which only safe installs add, so existing installs gain no scope.
