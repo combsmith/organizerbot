@@ -20,7 +20,8 @@ shortcuts (cleanup only). It looks in:
   used instead. Google Docs loose at the top level are left alone;
 - the `00_Inbox` folder there;
 - the domain folders (`01_Household` … `07_Community_NonProfit`) and everything
-  inside them. If neither root property is set, any folder you have with one of
+  inside them, down to 10 folder levels below the domain folder. Files nested
+  deeper are skipped. If neither root property is set, any folder you have with one of
   these names counts, wherever it is in Drive, including old copies such as
   `Backup/01_Household`.
 
@@ -32,7 +33,7 @@ description are skipped.
 - **Renames** files whose names are not already in its standard format, usually
   `YYYY-MM-DD - <Org> - <Title>.<ext>`. This includes files already sitting in a
   domain subfolder. Google Docs are renamed only if the name is generic (such as
-  `Untitled document`), made up only of digits and the letters a-f (such as `2024-01-15` or `Cafe`), or contains characters such as `/` or `:`.
+  `Untitled document`), made up only of digits and the letters a-f (such as `2024-01-15` or `Cafe`), contains characters such as `/` or `:`, or contains `(conflicted copy` or `(case conflict` (sync-conflict names such as `Budget (conflicted copy)`).
 - **Moves** files from the top level, `00_Inbox` or directly inside a domain
   folder into `<domain>/<subfolder>`, creating folders as needed. Files already
   in a domain subfolder are not moved.
@@ -55,10 +56,14 @@ description are skipped.
   **Use a private repository.** Notes include file names, people, summaries,
   Drive links and your account email. The script does not check this.
 
-**Original names are kept.** When a file is renamed, its old name is saved in
-the `ai_orig_name` file property (Drive API `properties`; not shown in the Drive
-web interface). Names too long for one property continue in `ai_orig_name_1`,
-`ai_orig_name_2` and so on.
+**Original names are kept, with limits.** When a file is renamed, its old name
+is saved in the `ai_orig_name` file property (Drive API `properties`; not shown
+in the Drive web interface). Names too long for one property continue in
+`ai_orig_name_1`, `ai_orig_name_2` and so on, up to 19 continuation properties.
+A name longer than about 2,122 UTF-8 bytes cannot be stored and keeps failing on
+every retry. The rename happens before the properties are written. If that write
+fails, the file stays renamed, the original name is not yet saved, and the
+write is retried on later runs.
 
 **What is sent to Gemini.** The file name, its folder path and up to the first
 3,000 characters of text. PDFs and images are sent whole, up to 15 MB; larger
@@ -139,6 +144,13 @@ names, ignore upper/lower case, and cover everything inside a matching folder:
   `Historical_Archives`). If you set it, repeat any defaults you still want.
 - `PROTECTED_DRIVE_FOLDERS` **adds to** the list, whether that is the default or
   your own. Use this one to protect more folders without losing the defaults.
+
+**Exception for an ID-configured root.** If `DRIVE_ROOT_FOLDER_ID` selects a
+folder whose own name is in `EXCLUDED_DRIVE_FOLDERS`, that root is **not**
+excluded, so its eligible top-level files can still be processed and sent to
+Gemini. Subfolders with excluded names stay excluded. To protect such a root,
+also add its name to `PROTECTED_DRIVE_FOLDERS`. Roots chosen with
+`DRIVE_ROOT_FOLDER_NAME` have no such exception.
 
 `DOMAIN_PROFILE` (optional) selects the domain profile for this install's
 Drive root. Leave it unset for `household`. Household note paths stay bare
