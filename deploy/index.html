@@ -1775,7 +1775,7 @@
         btn.textContent = 'Deleting...'
         try {
           // Trash the file via Drive API
-          await googleSession.fetch(
+          const response = await googleSession.fetch(
             `https://www.googleapis.com/drive/v3/files/${scriptId}`,
             {
               method: 'PATCH',
@@ -1785,6 +1785,11 @@
               body: JSON.stringify({ trashed: true }),
             }
           )
+          if (!response.ok) {
+            throw new Error(
+              `Drive API error: ${response.status} ${response.statusText}`
+            )
+          }
 
           // Remove from local state
           deployedScripts.delete(catalogId)
