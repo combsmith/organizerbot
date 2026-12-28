@@ -106,6 +106,12 @@ OrganizerBot (formerly the Google Apps Script Productivity Suite) is a collectio
 
 **Record:** [ADR 0001: Domain-profile registry contract](adr/0001-domain-profile-registry.md). It records the registry data shape, the purity constraints, the hard-coded sites each field replaces, and what is cut from the MVP.
 
+### 7. Adoption Safety Contract (proposed)
+
+**Decision:** gmail-ai-classifier, drive-ai-ingester and gmail-retention-policy will share one contract for preview, trash, protection and undo. New installs start in dry run with trash off. Existing installs keep today's behavior unless their owner opts in. This is awaiting maintainer approval and is not implemented yet.
+
+**Record:** [ADR 0002: Adoption safety contract](adr/0002-adoption-safety-contract.md). It records the settings and their defaults, how a new install is told from an existing one, where the shared code lives, the review Sheet and journal, the dry-run rules, and what pause and uninstall remove.
+
 ## Script Architecture Details
 
 ### gmail-to-drive-by-labels
