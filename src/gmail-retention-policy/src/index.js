@@ -2,6 +2,10 @@
  * Shared retention logic for both GAS and test environments.
  * Functions are injected with GAS services as parameters for testability.
  * Note: similar function structure is intentional for readability and maintainability
+ *
+ * This file ships twice: src/index.js (unit-tested) and retention-logic.gs (pasted
+ * into Apps Script). They must stay identical, and a test enforces it. Edit
+ * src/index.js, then copy it over retention-logic.gs.
  */
 
 function processRulesForThreads(
@@ -99,10 +103,13 @@ function createAndManageTrigger(scriptApp, logger, handlerFunction) {
   logger.log('SUCCESS: Hourly trigger created!')
 }
 
-module.exports = {
-  classifyAndTagThreads,
-  executeRetentionRules,
-  getOrCreateLabel,
-  createAndManageTrigger,
-  processRulesForThreads,
+// Node.js/Jest only: `module` is undefined in Apps Script.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    classifyAndTagThreads,
+    executeRetentionRules,
+    getOrCreateLabel,
+    createAndManageTrigger,
+    processRulesForThreads,
+  }
 }
