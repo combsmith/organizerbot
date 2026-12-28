@@ -2,22 +2,55 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      GitHub Pages cannot send headers, so the CSP is a meta tag and must stay
+      ahead of every script. 'unsafe-inline' is needed for the inline script and
+      onclick handlers below.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="
+        script-src 'unsafe-inline' https://www.googletagmanager.com https://accounts.google.com/gsi/client https://apis.google.com;
+        connect-src https://script.googleapis.com https://www.googleapis.com https://gmail.googleapis.com https://raw.githubusercontent.com https://accounts.google.com/gsi/ https://www.googletagmanager.com https://*.google-analytics.com;
+        frame-src https://accounts.google.com https://docs.google.com;
+        object-src 'none';
+        base-uri 'none';
+      "
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Deploy OrganizerBot</title>
-    <!-- Google Tag Manager -->
     <script>
-      ;(function (w, d, s, l, i) {
-        w[l] = w[l] || []
-        w[l].push({ 'gtm.start': new Date().getTime(), event: 'gtm.js' })
-        var f = d.getElementsByTagName(s)[0],
-          j = d.createElement(s),
-          dl = l != 'dataLayer' ? '&l=' + l : ''
-        j.async = true
-        j.src = 'https://www.googletagmanager.com/gtm.js?id=' + i + dl
-        f.parentNode.insertBefore(j, f)
-      })(window, document, 'script', 'dataLayer', 'GTM-TMXX4M9D')
+      // Keep Apps Script project links out of analytics (#775). GA4 enhanced
+      // measurement reports the full URL of outbound link clicks, and ours
+      // contain the project ID. This runs before gtag.js loads, so it is the
+      // first listener on window and stops the event before any other listener
+      // sees it. The browser still follows the link.
+      for (const type of ['mousedown', 'mouseup', 'click', 'auxclick']) {
+        window.addEventListener(
+          type,
+          (event) => {
+            const link = event.target.closest?.('a[href]')
+            if (link?.hostname === 'script.google.com') {
+              event.stopImmediatePropagation()
+            }
+          },
+          true
+        )
+      }
     </script>
-    <!-- End Google Tag Manager -->
+    <!-- Google tag (gtag.js) -->
+    <script
+      async
+      src="https://www.googletagmanager.com/gtag/js?id=G-RKM2V4WQ9D"
+    ></script>
+    <script>
+      window.dataLayer = window.dataLayer || []
+      function gtag() {
+        dataLayer.push(arguments)
+      }
+      gtag('js', new Date())
+      gtag('config', 'G-RKM2V4WQ9D')
+    </script>
     <style>
       /* ── Reset & base ────────────────────────────────────────────────────── */
       *,
@@ -365,16 +398,6 @@
     </style>
   </head>
   <body>
-    <!-- Google Tag Manager (noscript) -->
-    <noscript
-      ><iframe
-        src="https://www.googletagmanager.com/ns.html?id=GTM-TMXX4M9D"
-        height="0"
-        width="0"
-        style="display: none; visibility: hidden"
-      ></iframe
-    ></noscript>
-    <!-- End Google Tag Manager (noscript) -->
     <div class="container">
       <header>
         <h1>🚀 Deploy OrganizerBot</h1>
@@ -648,6 +671,150 @@
       // localStorage key used to record which projects have had setup() run.
       const SETUP_STORAGE_KEY = 'gas_copilot_setup_done'
 
+      // ── Google session ────────────────────────────────────────────────────────────
+
+      /**
+       * Holds the OAuth access token in a closure: nothing here returns it, so
+       * other scripts cannot read it from window or the shared global scope
+       * (#775). This is not a full guarantee. Google's sign-in library delivers
+       * the popup result as a window `message` event that any script on the
+       * page could also listen for, and it calls gapi.client.setToken when
+       * gapi.client is loaded, so the token also lives in Google's own code.
+       * Page code cannot prevent either.
+       */
+      const googleSession = (() => {
+        const TOKEN_ORIGINS = [
+          'https://script.googleapis.com',
+          'https://www.googleapis.com',
+          'https://gmail.googleapis.com',
+        ]
+        // Captured now so a later patch of window.fetch cannot see the token.
+        const nativeFetch = window.fetch.bind(window)
+        let accessToken = null
+
+        function isSignedIn() {
+          return !!accessToken
+        }
+
+        /**
+         * Opens the Google sign-in prompt and keeps the resulting token.
+         * Calls onSuccess() or onError(errorCode); neither receives the token.
+         */
+        function signIn({ onSuccess, onError }) {
+          const tokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: OAUTH_CLIENT_ID,
+            scope: OAUTH_SCOPE,
+            include_granted_scopes: false,
+            callback: (tokenResponse) => {
+              if (tokenResponse.error) {
+                onError(tokenResponse.error)
+                return
+              }
+              accessToken = tokenResponse.access_token
+              onSuccess()
+            },
+          })
+          tokenClient.requestAccessToken()
+        }
+
+        /** fetch() with the Bearer token, limited to the Google APIs we use. */
+        async function authorizedFetch(url, options = {}) {
+          const target = new URL(url)
+          if (
+            target.origin !== TOKEN_ORIGINS[0] &&
+            target.origin !== TOKEN_ORIGINS[1] &&
+            target.origin !== TOKEN_ORIGINS[2]
+          ) {
+            throw new Error(
+              `Refusing to send the Google token to ${target.origin}`
+            )
+          }
+          // Null prototypes on both objects: fetch reads options we did not set
+          // (such as signal) and checks headers[Symbol.iterator] through the
+          // prototype chain, so a getter another script put on Object.prototype
+          // could otherwise read this.Authorization. for...in skips symbol keys
+          // (a caller-supplied Symbol.iterator) and calls nothing patchable.
+          const headers = { __proto__: null }
+          for (const name in options.headers)
+            headers[name] = options.headers[name]
+          headers.Authorization = `Bearer ${accessToken}`
+          return nativeFetch(target.href, {
+            __proto__: null,
+            ...options,
+            headers,
+          })
+        }
+
+        /**
+         * Opens the Google Drive Picker for the given viewId.
+         * Calls callback({ id, name }) when the user picks a resource.
+         * Always opens in list view with folder navigation enabled.
+         */
+        function openPicker(viewId, callback) {
+          if (typeof gapi === 'undefined') {
+            alert(
+              'Google APIs not available. Please refresh the page and try again.'
+            )
+            return
+          }
+          gapi.load('picker', () => {
+            if (!google?.picker) {
+              alert(
+                'Google Picker failed to load. Please check your connection and refresh.'
+              )
+              return
+            }
+            const view = new google.picker.DocsView(viewId)
+            view.setIncludeFolders(true)
+            view.setParent('root')
+            view.setMode(google.picker.DocsViewMode.LIST)
+            if (viewId === PICKER_VIEW_ID.FOLDERS) {
+              view.setSelectFolderEnabled(true)
+            }
+
+            // Add a Shared Drives view so the left-side navigation panel
+            // appears (it only renders when there are multiple views).
+            const sharedView = new google.picker.DocsView(viewId)
+            sharedView.setIncludeFolders(true)
+            sharedView.setEnableDrives(true)
+            sharedView.setMode(google.picker.DocsViewMode.LIST)
+            if (viewId === PICKER_VIEW_ID.FOLDERS) {
+              sharedView.setSelectFolderEnabled(true)
+            }
+
+            const picker = new google.picker.PickerBuilder()
+              .addView(view)
+              .addView(sharedView)
+              .enableFeature(google.picker.Feature.SUPPORT_DRIVES)
+              .setAppId(PICKER_APP_ID)
+              .setOAuthToken(accessToken)
+              .setCallback((data) => {
+                if (
+                  data[google.picker.Response.ACTION] ===
+                  google.picker.Action.PICKED
+                ) {
+                  const docs = data[google.picker.Response.DOCUMENTS]
+                  if (!docs || docs.length === 0) return
+                  const doc = docs[0]
+                  callback({
+                    id: doc[google.picker.Document.ID],
+                    name: doc[google.picker.Document.NAME],
+                  })
+                }
+              })
+              .build()
+            picker.setVisible(true)
+          })
+        }
+
+        return Object.freeze({
+          isSignedIn,
+          signIn,
+          fetch: authorizedFetch,
+          openPicker,
+        })
+      })()
+
       // ── Google Picker ─────────────────────────────────────────────────────────────
 
       // Google Picker view IDs — lowercase strings match the Picker API constants.
@@ -657,70 +824,8 @@
         SPREADSHEETS: 'spreadsheets',
       }
 
-      /**
-       * Opens the Google Drive Picker for the given viewId.
-       * Calls callback({ id, name }) when the user picks a resource.
-       * Always opens in list view with folder navigation enabled.
-       */
-      function openPicker(viewId, callback) {
-        if (typeof gapi === 'undefined') {
-          alert(
-            'Google APIs not available. Please refresh the page and try again.'
-          )
-          return
-        }
-        gapi.load('picker', () => {
-          if (!google?.picker) {
-            alert(
-              'Google Picker failed to load. Please check your connection and refresh.'
-            )
-            return
-          }
-          const view = new google.picker.DocsView(viewId)
-          view.setIncludeFolders(true)
-          view.setParent('root')
-          view.setMode(google.picker.DocsViewMode.LIST)
-          if (viewId === PICKER_VIEW_ID.FOLDERS) {
-            view.setSelectFolderEnabled(true)
-          }
-
-          // Add a Shared Drives view so the left-side navigation panel
-          // appears (it only renders when there are multiple views).
-          const sharedView = new google.picker.DocsView(viewId)
-          sharedView.setIncludeFolders(true)
-          sharedView.setEnableDrives(true)
-          sharedView.setMode(google.picker.DocsViewMode.LIST)
-          if (viewId === PICKER_VIEW_ID.FOLDERS) {
-            sharedView.setSelectFolderEnabled(true)
-          }
-
-          const picker = new google.picker.PickerBuilder()
-            .addView(view)
-            .addView(sharedView)
-            .enableFeature(google.picker.Feature.SUPPORT_DRIVES)
-            .setAppId(PICKER_APP_ID)
-            .setOAuthToken(accessToken)
-            .setCallback((data) => {
-              if (
-                data[google.picker.Response.ACTION] ===
-                google.picker.Action.PICKED
-              ) {
-                const docs = data[google.picker.Response.DOCUMENTS]
-                if (!docs || docs.length === 0) return
-                const doc = docs[0]
-                callback({
-                  id: doc[google.picker.Document.ID],
-                  name: doc[google.picker.Document.NAME],
-                })
-              }
-            })
-            .build()
-          picker.setVisible(true)
-        })
-      }
-
       function browseForFile(viewId, inputId) {
-        openPicker(viewId, (result) => {
+        googleSession.openPicker(viewId, (result) => {
           const el = document.getElementById(inputId)
           if (el) el.value = result.id
         })
@@ -729,9 +834,7 @@
 
       // ── State ─────────────────────────────────────────────────────────────────────
 
-      let tokenClient = null
-      let accessToken = null
-      // Incremented whenever sign-in replaces accessToken so in-flight lookups
+      // Incremented whenever sign-in replaces the access token so in-flight lookups
       // started under a previous session can discard their results.
       let authGeneration = 0
       let isDeploying = false
@@ -945,7 +1048,7 @@
           if (v && v.needsUpdate) needsUpdateIds.push(id)
         }
         const state = computeDeployButtonState({
-          hasToken: !!accessToken,
+          hasToken: googleSession.isSignedIn(),
           isDeploying: isDeploying || linkExistingInFlight,
           checkedIds,
           deployedIds: deployedScripts.keys(),
@@ -961,12 +1064,11 @@
       // ── User info ─────────────────────────────────────────────────────────────────
 
       async function fetchUserEmail() {
-        if (!accessToken) return
+        if (!googleSession.isSignedIn()) return
         const gen = authGeneration
         try {
-          const res = await fetch(
-            'https://www.googleapis.com/oauth2/v2/userinfo',
-            { headers: { Authorization: `Bearer ${accessToken}` } }
+          const res = await googleSession.fetch(
+            'https://www.googleapis.com/oauth2/v2/userinfo'
           )
           if (!res.ok || gen !== authGeneration) return
           const data = await res.json()
@@ -980,12 +1082,11 @@
       // ── Calendar API ─────────────────────────────────────────────────────────────
 
       async function fetchUserCalendars() {
-        if (!accessToken) return
+        if (!googleSession.isSignedIn()) return
         const gen = authGeneration
         try {
-          const res = await fetch(
-            'https://www.googleapis.com/calendar/v3/users/me/calendarList',
-            { headers: { Authorization: `Bearer ${accessToken}` } }
+          const res = await googleSession.fetch(
+            'https://www.googleapis.com/calendar/v3/users/me/calendarList'
           )
           if (!res.ok || gen !== authGeneration) return
           const data = await res.json()
@@ -1001,12 +1102,11 @@
       }
 
       async function fetchGmailLabels() {
-        if (!accessToken) return
+        if (!googleSession.isSignedIn()) return
         const gen = authGeneration
         try {
-          const res = await fetch(
-            'https://gmail.googleapis.com/gmail/v1/users/me/labels',
-            { headers: { Authorization: `Bearer ${accessToken}` } }
+          const res = await googleSession.fetch(
+            'https://gmail.googleapis.com/gmail/v1/users/me/labels'
           )
           if (!res.ok || gen !== authGeneration) return
           const data = await res.json()
@@ -1030,7 +1130,7 @@
        * @throws {Error} On expired session, missing input, or API failure.
        */
       async function createGmailLabel(labelName) {
-        if (!accessToken) {
+        if (!googleSession.isSignedIn()) {
           throw new Error(
             'Please sign in again — your session may have expired.'
           )
@@ -1039,12 +1139,11 @@
           throw new Error('Label name is required.')
         }
 
-        const res = await fetch(
+        const res = await googleSession.fetch(
           'https://gmail.googleapis.com/gmail/v1/users/me/labels',
           {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({ name: labelName }),
@@ -1676,14 +1775,21 @@
         btn.textContent = 'Deleting...'
         try {
           // Trash the file via Drive API
-          await fetch(`https://www.googleapis.com/drive/v3/files/${scriptId}`, {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ trashed: true }),
-          })
+          const response = await googleSession.fetch(
+            `https://www.googleapis.com/drive/v3/files/${scriptId}`,
+            {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ trashed: true }),
+            }
+          )
+          if (!response.ok) {
+            throw new Error(
+              `Drive API error: ${response.status} ${response.statusText}`
+            )
+          }
 
           // Remove from local state
           deployedScripts.delete(catalogId)
@@ -1997,7 +2103,7 @@
        * entry per catalog script, preferring OrganizerBot over legacy titles.
        */
       async function loadExistingDeployments() {
-        if (!accessToken) return
+        if (!googleSession.isSignedIn()) return
         const gen = authGeneration
         try {
           const q = encodeURIComponent(
@@ -2008,9 +2114,8 @@
           // lookup below.
           let files = []
           try {
-            const res = await fetch(
-              `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime%20desc&fields=files(id,name)&pageSize=50`,
-              { headers: { Authorization: `Bearer ${accessToken}` } }
+            const res = await googleSession.fetch(
+              `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime%20desc&fields=files(id,name)&pageSize=50`
             )
             const data = res.ok ? await res.json() : {}
             files = data.files || []
@@ -2119,7 +2224,6 @@
        */
       async function findStoredDeployments(found) {
         const gen = authGeneration
-        const token = accessToken
         const seen = new Set([
           ...found.map((p) => p.catalogId),
           ...deployedScripts.keys(),
@@ -2137,11 +2241,8 @@
               const scriptId = candidate.id
               let res
               try {
-                res = await fetch(
-                  `${APPS_SCRIPT_API}/projects/${encodeURIComponent(scriptId)}/content`,
-                  {
-                    headers: { Authorization: `Bearer ${token}` },
-                  }
+                res = await googleSession.fetch(
+                  `${APPS_SCRIPT_API}/projects/${encodeURIComponent(scriptId)}/content`
                 )
               } catch {
                 return null
@@ -2357,7 +2458,7 @@
           )
           return
         }
-        if (!accessToken) {
+        if (!googleSession.isSignedIn()) {
           showStatus('error', '❌ Please sign in with Google first.')
           return
         }
@@ -2365,9 +2466,8 @@
         const storedBefore = getStoredScriptId(catalogId, title)
         const gen = authGeneration
         try {
-          const res = await fetch(
-            `${APPS_SCRIPT_API}/projects/${encodeURIComponent(scriptId)}/content`,
-            { headers: { Authorization: `Bearer ${accessToken}` } }
+          const res = await googleSession.fetch(
+            `${APPS_SCRIPT_API}/projects/${encodeURIComponent(scriptId)}/content`
           )
           if (!res.ok) {
             showStatus(
@@ -2470,19 +2570,11 @@
       window.linkExistingProject = linkExistingProject
 
       function handleSignIn() {
-        tokenClient = google.accounts.oauth2.initTokenClient({
-          client_id: OAUTH_CLIENT_ID,
-          scope: OAUTH_SCOPE,
-          include_granted_scopes: false,
-          callback: (tokenResponse) => {
-            if (tokenResponse.error) {
-              showStatus(
-                'error',
-                `❌ Sign-in failed: ${escapeHtml(tokenResponse.error)}`
-              )
-              return
-            }
-            accessToken = tokenResponse.access_token
+        googleSession.signIn({
+          onError: (error) => {
+            showStatus('error', `❌ Sign-in failed: ${escapeHtml(error)}`)
+          },
+          onSuccess: () => {
             authGeneration++
             // Clear prior account's UI/deployment state before loading fresh data.
             userEmail = ''
@@ -2513,8 +2605,6 @@
             setDeployEnabled()
           },
         })
-
-        tokenClient.requestAccessToken()
       }
 
       // ── Deployment ────────────────────────────────────────────────────────────────
@@ -2787,7 +2877,7 @@
           document.querySelectorAll('input[name="script"]:checked')
         ).map((el) => el.value)
 
-        if (!accessToken) {
+        if (!googleSession.isSignedIn()) {
           showStatus('error', '⚠️ Please sign in first.')
           return
         }
@@ -2878,10 +2968,9 @@
        * Content-Type header, then throws on non-OK responses.
        */
       async function apiFetch(url, options = {}) {
-        const res = await fetch(url, {
+        const res = await googleSession.fetch(url, {
           ...options,
           headers: {
-            Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
             ...options.headers,
           },
