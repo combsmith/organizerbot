@@ -136,6 +136,14 @@ describe('gmail-retention-policy README warning', () => {
       .replace(/^> ?/gm, '')
       .replace(/\s+/g, ' ')
 
+  // Each "- " list item of the warning, so a match cannot cross bullets.
+  const getWarningBullets = () =>
+    (read('README.md').match(/> \[!WARNING\]\n(?:>.*\n)+/) || [''])[0]
+      .replace(/^> ?/gm, '')
+      .split(/^- /m)
+      .slice(1)
+      .map((item) => item.split(/\n\s*\n/)[0].replace(/\s+/g, ' '))
+
   test('states the same-run trashing, missing preview and rule review', () => {
     const warning = getWarning()
     expect(warning).toMatch(/same hourly run/)
@@ -158,8 +166,10 @@ describe('gmail-retention-policy README warning', () => {
 
     expect(execution.action).toBe('trash')
     expect(execution.query).toContain(`older_than:${days}d`)
-    expect(getWarning()).toMatch(
-      new RegExp(`${name}.*?older than ${days} days`)
+    const bullets = getWarningBullets().filter((bullet) =>
+      bullet.includes(`**${name}**`)
     )
+    expect(bullets).toHaveLength(1)
+    expect(bullets[0]).toMatch(new RegExp(`older than ${days} days`))
   })
 })
