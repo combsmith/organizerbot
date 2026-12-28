@@ -97,6 +97,76 @@ describe('gmail-retention-policy files pasted into Apps Script', () => {
     expect(label.addToThreads).toHaveBeenCalledTimes(
       classificationRules.length * 2
     )
+    expect(classificationRules).toEqual([
+      {
+        taxonomyLabel: 'Subscriptions/Newsletters',
+        retentionTag: 'Retention/30-Days',
+        query:
+          'from:(newsletters@example.com OR daily-news@example.com OR digest@example.com)',
+      },
+      {
+        taxonomyLabel: 'Social/Broadcasts',
+        retentionTag: 'Retention/30-Days',
+        query:
+          'category:social -from:family@example.com -from:friend@example.com',
+      },
+      {
+        taxonomyLabel: 'Promotions/Retail',
+        retentionTag: 'Retention/90-Days',
+        query:
+          'category:promotions -invoice -receipt -bill -billing -payment -statement -tax -order -purchase -bank -chase -paypal -venmo -square -stripe -amount -confirmation',
+      },
+      {
+        taxonomyLabel: 'Forums/Newsletters',
+        retentionTag: 'Retention/1-Year',
+        query:
+          'category:forums -invoice -receipt -bill -billing -payment -statement -tax -order -purchase -bank -chase -paypal -venmo -square -stripe -amount -confirmation',
+      },
+      {
+        taxonomyLabel: 'System/Alerts',
+        retentionTag: 'Retention/2-Years',
+        query:
+          'category:updates from:notifications@example.com -bank -invoice -receipt -bill -billing -payment -statement -tax -order -purchase',
+      },
+      {
+        taxonomyLabel: 'Travel/Bookings',
+        retentionTag: 'Retention/3-Years',
+        query: 'from:travel-provider@example.com',
+      },
+      {
+        taxonomyLabel: 'Family/Personal-Health',
+        retentionTag: 'Retention/Permanent',
+        query: 'from:(health-provider@example.com OR wellness@example.com)',
+      },
+      {
+        taxonomyLabel: 'Family/Kids/Camp',
+        retentionTag: 'Retention/Permanent',
+        query: 'from:camp-provider@example.com',
+      },
+      {
+        taxonomyLabel: 'Projects/Business',
+        retentionTag: 'Retention/Archive-60-Days',
+        query: 'from:business-supplies@example.com OR from:etsy.com',
+      },
+      {
+        taxonomyLabel: 'Finance/Purchases',
+        retentionTag: 'Retention/Permanent',
+        query:
+          'from:(store@example.com OR merchant@example.com) ("receipt" OR "order" OR "shipped" OR "delivered")',
+      },
+      {
+        taxonomyLabel: 'Finance/Bills',
+        retentionTag: 'Retention/Permanent',
+        query:
+          'from:utility@example.com ("statement" OR "bill" OR "payment" OR "due")',
+      },
+      {
+        taxonomyLabel: 'Work/Core',
+        retentionTag: 'Retention/Archive-60-Days',
+        query:
+          '(from:work-domain.com OR to:work-domain.com) -label:Retention/*',
+      },
+    ])
     const guard = '-label:Retention/Permanent'
     expect(executionRules).toEqual([
       {
