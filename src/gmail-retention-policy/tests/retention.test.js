@@ -1,4 +1,4 @@
-const { getRetentionConfig } = require('../config.js')
+const { getRetentionConfig } = require('../config.gs')
 const {
   classifyAndTagThreads,
   executeRetentionRules,
