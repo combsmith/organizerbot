@@ -5,13 +5,14 @@ Gemini, files them into canonical domain folders, applies Drive description
 tags and can log a summary to a GitHub notes repository.
 
 Read [What it changes](#what-it-changes) before you install the trigger: the
-script renames, moves and trashes files. To preview it first, use a
-[dry run](#dry-run).
+script renames, moves and trashes files. To preview it first (in part), use a
+[dry run](#dry-run), which only covers part of a large Drive.
 
 ## What it changes
 
 **Which files it acts on.** Only files you own, of these types: Google Docs,
-PDF, plain text, Markdown, CSV, JPEG, PNG, Word, Excel and PowerPoint, plus
+PDF, plain text, Markdown, CSV, JPEG, PNG, Word (`.docx`), Excel (`.xlsx`) and
+PowerPoint (`.pptx`), plus
 shortcuts (cleanup only). It looks in:
 
 - the **top level of My Drive**, unless `DRIVE_ROOT_FOLDER_ID` or
@@ -19,7 +20,9 @@ shortcuts (cleanup only). It looks in:
   used instead. Google Docs loose at the top level are left alone;
 - the `00_Inbox` folder there;
 - the domain folders (`01_Household` … `07_Community_NonProfit`) and everything
-  inside them.
+  inside them. If neither root property is set, any folder you have with one of
+  these names counts, wherever it is in Drive, including old copies such as
+  `Backup/01_Household`.
 
 Each run files up to 10 documents. Files already tagged `[AI_INDEXED]` in their
 description are skipped.
@@ -28,7 +31,8 @@ description are skipped.
 
 - **Renames** files whose names are not already in its standard format, usually
   `YYYY-MM-DD - <Org> - <Title>.<ext>`. This includes files already sitting in a
-  domain subfolder.
+  domain subfolder. Google Docs are renamed only if the name is generic (such as
+  `Untitled document`), only numbers, or contains characters such as `/` or `:`.
 - **Moves** files from the top level, `00_Inbox` or directly inside a domain
   folder into `<domain>/<subfolder>`, creating folders as needed. Files already
   in a domain subfolder are not moved.
@@ -45,7 +49,9 @@ description are skipped.
   trashed.
 
 - **Writes a note to GitHub** for each filed document when `GITHUB_PAT` is set.
-  If the note cannot be written, the file is not filed and is retried later.
+  Set `GITHUB_PAT`, `GITHUB_REPO_OWNER` and `GITHUB_REPO_NAME` together. If the
+  note cannot be written, including when the owner or repo name is missing, the
+  file is not filed and is sent to Gemini again on later runs.
 
 **Original names are kept.** When a file is renamed, its old name is saved in
 the `ai_orig_name` file property (Drive API `properties`; not shown in the Drive
@@ -53,9 +59,10 @@ web interface). Names too long for one property continue in `ai_orig_name_1`,
 `ai_orig_name_2` and so on.
 
 **What is sent to Gemini.** The file name, its folder path and up to the first
-3,000 characters of text. PDFs and images are sent whole, up to 15 MB. For CSV
-and Excel files only the name and path are sent, unless `INGEST_TABULAR_CONTENT`
-is `true`.
+3,000 characters of text. PDFs and images are sent whole, up to 15 MB; larger
+ones are not sent and are skipped. For CSV and Excel files only the name and
+path are sent, unless `INGEST_TABULAR_CONTENT` is `true`, in which case at most
+1,500 characters are sent, after sensitive values are redacted.
 
 ### Dry run
 
@@ -66,7 +73,11 @@ changes appear in the Apps Script execution log on lines starting with
 `[DRY_RUN]`.
 
 File content **is still sent to Gemini** during a dry run. Nothing is marked as
-done, so repeated dry runs send the same files again. Remove the property, or
+done, so repeated dry runs send the same files again.
+
+A dry run checks up to about 100 files, not 10, and starts from the same place
+each time, so in a large Drive it previews only part of what later runs will
+change. Remove the property, or
 set it to `false`, to start making changes.
 
 ### How to stop it

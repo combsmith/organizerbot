@@ -1,6 +1,6 @@
 # Gemini AI-Powered Semantic Email Classifier
 
-A production-ready Google Apps Script (GAS V8) engine that automatically classifies Gmail inbox messages into 7 canonical household domain folders using the Gemini API (`gemini-2.5-flash` by default), saves attachments to Google Drive, and can log summaries to a private GitHub notes repository. The normal run does not create Gmail filters.
+A production-ready Google Apps Script (GAS V8) engine that automatically classifies recent Gmail messages, including some outside the inbox, into 7 canonical household domain folders using the Gemini API (`gemini-2.5-flash` by default), saves attachments to Google Drive, and can log summaries to a private GitHub notes repository. The normal run does not create Gmail filters.
 
 Read [What it changes](#what-it-changes) before you turn on the triggers: the script archives, trashes and relabels mail.
 
@@ -20,6 +20,7 @@ Read [What it changes](#what-it-changes) before you turn on the triggers: the sc
   - domain labels such as `01_Household`;
   - the flat labels `Finance`, `Household`, `Family`, `Projects`, `Work`, `Community`, `Tech`, `Purchases`, `Banking`, `Bills`, `eBills`, `Insurance`, `Sent` and `Archives`;
   - `Retention/Permanent`. Other `Retention/` labels are kept.
+- Moves a retried thread (labeled `AI/Needs-Retry`) back to the inbox when it is classified as Primary and to be kept.
 - Sets the Gmail category tab, can mark threads as read, and adds the status labels `Processed`, `AI/Needs-Retry` and `AI/Manual-Review`.
 
 **In Google Drive.** Saves eligible attachments from threads filed under one of the 7 domains, creating folders as needed. ZIP files are also unpacked.
@@ -36,11 +37,11 @@ For each thread that no built-in rule matches, the script sends these details fr
 - the first 500 characters of the plain-text body;
 - attachment file names. Some are left out, such as likely logos, signatures, and calendar or contact files. Attachment contents are not sent.
 
-Your `CUSTOM_PROMPT_RULES` text is sent too. If the default model fails, the same request goes to other Gemini models. Threads matched by a built-in rule are not sent.
+Your `CUSTOM_PROMPT_RULES` text is sent too. If the first model fails, the same request goes to other Gemini models. Threads matched by a built-in rule are not sent.
 
 ### How to stop it
 
-Run `stopAllTriggers()` in the Apps Script editor. It deletes **every** trigger in the Apps Script project, including any you added for other functions. It does not undo changes already made.
+Run `stopAllTriggers()` in the Apps Script editor. It deletes every trigger **you** have in the Apps Script project, including any you added for other functions. It does not undo changes already made.
 
 ---
 
