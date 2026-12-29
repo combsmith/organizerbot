@@ -1,4 +1,4 @@
-// @version 1.0.2
+// @version 1.0.3
 /**
  * Main function to trigger the processing of emails.
  * Reads settings from Config.gs
@@ -161,6 +161,9 @@ function removeExistingThreadFromDoc(body, threadId) {
   return true
 }
 
+// Returned by rebuildDoc when the archive label is missing.
+var REBUILD_SKIPPED = 'skipped'
+
 /**
  * High-level entry point to rebuild all destination documents for every process configuration.
  *
@@ -171,6 +174,9 @@ function removeExistingThreadFromDoc(body, threadId) {
  * rebuildDoc() is designed to respect Apps Script execution time limits and may return false
  * when it needs to pause. In that case, rebuildAllDocs() stops processing the remaining
  * configurations and logs that it should be run again to continue the rebuild.
+ *
+ * A configuration whose archive label is missing is skipped without changes; the others are
+ * still rebuilt, and the final message lists the skipped ones instead of reporting completion.
  *
  * When all configurations have been successfully rebuilt in one or more runs, this function
  * logs that rebuild preparation is complete and instructs the caller to run
@@ -190,6 +196,7 @@ function runRebuildAllDocs() {
   )
 
   var completed = true
+  var skipped = []
   for (var i = 0; i < PROCESS_CONFIG.length; i++) {
     var config = PROCESS_CONFIG[i]
     console.log(
@@ -201,6 +208,10 @@ function runRebuildAllDocs() {
       config.triggerLabel
     )
     var configCompleted = rebuildDoc(config)
+    if (configCompleted === REBUILD_SKIPPED) {
+      skipped.push(config.triggerLabel)
+      continue
+    }
     if (!configCompleted) {
       console.log(
         '[rebuildAllDocs] Paused due to time constraints. Run rebuildAllDocs() again to continue.'
@@ -210,7 +221,13 @@ function runRebuildAllDocs() {
     }
   }
 
-  if (completed) {
+  if (skipped.length > 0) {
+    console.error(
+      '[rebuildAllDocs] Skipped and not ready, fix the archive label before' +
+        ' running storeEmailsAndAttachments(): ' +
+        skipped.join(', ')
+    )
+  } else if (completed) {
     console.log('[rebuildAllDocs] Rebuild preparation complete.')
     console.log(
       '[rebuildAllDocs] Now run storeEmailsAndAttachments() to reprocess all emails.'
@@ -221,7 +238,8 @@ function runRebuildAllDocs() {
 /**
  * Rebuilds a single document by clearing it and moving processed emails back to trigger label.
  * Uses batching and state tracking to handle large label sets without timing out.
- * Returns true if completed, false if needs to continue in another execution.
+ * Returns true if completed, false if needs to continue in another execution, or
+ * REBUILD_SKIPPED if the archive label is missing (nothing is changed).
  */
 function rebuildDoc(config) {
   return withScriptLock('rebuildDoc', function () {
@@ -253,11 +271,19 @@ function runRebuildDoc(config) {
   }
 
   if (!processedLabel) {
-    console.log(
-      '[rebuildDoc] Processed label not found:',
-      processedLabelName,
-      '- nothing to unarchive'
-    )
+    // Clearing the Doc now would erase text that no thread could restore. Any
+    // saved state is kept, so an interrupted rebuild continues later.
+    var message =
+      'Archive label not found: ' +
+      processedLabelName +
+      '. The rebuild of ' +
+      triggerLabelName +
+      ' was skipped and nothing was changed. If the label was renamed, set' +
+      ' processedLabel to its current name. If it was deleted, create it again' +
+      ' and add it to the saved emails. Then run rebuildAllDocs() again.'
+    console.error('[rebuildDoc] ' + message)
+    Logger.log(message)
+    return REBUILD_SKIPPED
   }
 
   // 2. Check if we need to clear the document (only on first run)
@@ -290,7 +316,7 @@ function runRebuildDoc(config) {
   }
 
   // 3. Move emails from processed label back to trigger label (batched)
-  if (state.phase === 'move_emails' && processedLabel) {
+  if (state.phase === 'move_emails') {
     console.log('[rebuildDoc] Moving processed emails back to trigger label')
 
     var allThreads = getAllThreads(processedLabel)
@@ -373,7 +399,7 @@ function runRebuildDoc(config) {
     }
   }
 
-  // If we got here with no processed label, we're done
+  // Any other saved phase has nothing left to do
   properties.deleteProperty(stateKey)
   console.log('[rebuildDoc] Rebuild complete for:', config.triggerLabel)
   console.log(
