@@ -17,7 +17,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 - Prevents duplicate content when new messages arrive on existing threads
 - Each thread is identified by a unique ID embedded in its separator
-- Existing thread content is automatically removed and replaced with updated content
+- The updated copy is written first and the old copy is removed only once it is complete, so a failure never loses a thread's text
 - Ensures each thread appears exactly once in the document with the latest messages
 
 **Clean Output:**
@@ -29,7 +29,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Content-Based De-duplication:**
 
-- Uses SHA-256 hashing (digital fingerprinting) to detect if a file is an exact duplicate of one already in the folder, even if the filename is different.
+- Uses SHA-256 hashing (digital fingerprinting) to detect if a file is an exact duplicate of one already in the folder that has the same filename. A file with the same content under a different name is saved again.
 
 **Safe Renaming:**
 
@@ -41,7 +41,9 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Label Management:**
 
-- Automatically removes the trigger label and applies an "Archived" label after processing.
+- Applies the "Archived" label and then removes the trigger label after processing, so a failed label step never leaves a thread in neither label. One exception: if the archive label does not exist and cannot be created, the trigger label is still removed and the thread ends up in neither label.
+
+> **Use a dedicated "save this" label.** After a thread is saved, the script removes the trigger label from it and adds the "archived" label (`processedLabel`). Do not use a label you want to keep on your mail as the `triggerLabel`.
 
 ## How It Works
 
@@ -59,23 +61,16 @@ sequenceDiagram
     Script->>Gmail: Get threads with trigger label
     Gmail-->>Script: Return threads (unordered)
 
-    Script->>Script: Sort threads by last message date (newest first)
+    Script->>Script: Sort threads by last message date (oldest first)
+    Script->>Script: Process threads oldest first until batchSize succeed<br/>(failed threads use no slot; stop near the time limit)
 
-    loop For each thread
+    loop For each thread in the batch (oldest to newest)
         Script->>Gmail: Get thread ID
-        Script->>Doc: Search for existing thread by ID
-
-        alt Thread exists in document
-            Doc-->>Script: Return thread location
-            Script->>Doc: Remove old thread content
-        end
-
         Script->>Gmail: Get all messages in thread
         Script->>Script: Sort messages by date (oldest first)
+        Script->>Script: Read and clean every message body
 
         loop For each message (oldest to newest)
-            Script->>Script: Clean message body
-            Script->>Doc: Insert at top (prepend):<br/>- Subject<br/>- Date<br/>- Content
 
             alt Message has attachments
                 loop For each attachment
@@ -85,27 +80,32 @@ sequenceDiagram
                         Script->>Drive: Compare SHA-256 hashes
 
                         alt Hashes match (duplicate)
-                            Script->>Doc: Insert "[DUPLICATE SKIPPED]"
+                            Script->>Script: Keep a "[DUPLICATE SKIPPED]" line for the Doc
                         else Different content
                             Script->>Drive: Save with timestamp in filename
-                            Script->>Doc: Insert attachment reference
+                            Script->>Script: Keep an attachment line for the Doc
                         end
                     else New file
                         Script->>Drive: Save attachment
-                        Script->>Doc: Insert attachment reference
+                        Script->>Script: Keep an attachment line for the Doc
                     end
                 end
             end
 
-            alt Is oldest message in thread
-                Script->>Doc: Insert separator with thread ID:<br/>------------------------------[THREAD:id]
-            else
+        end
+
+        Script->>Doc: Insert separator with a pending thread ID marker (first)
+        loop For each message (oldest to newest)
+            Script->>Doc: Insert at top (prepend):<br/>- Subject<br/>- Date<br/>- Content<br/>- Attachment lines
+            opt Not the oldest message
                 Script->>Doc: Insert regular separator:<br/>------------------------------
             end
         end
 
-        Script->>Gmail: Remove trigger label from thread
+        Script->>Doc: Remove the old copy of the thread (if any)
+        Script->>Doc: Rename the marker to ------------------------------[THREAD:id]
         Script->>Gmail: Add processed label to thread
+        Script->>Gmail: Remove trigger label from thread
     end
 
     Script-->>User: Processing complete
@@ -123,11 +123,9 @@ The script prevents duplicate thread content when new messages arrive on existin
    ------------------------------[THREAD:1234567890abcdef]
    ```
 
-3. **Duplicate Detection**: Before inserting a thread, the script searches the document for the thread ID marker
+3. **Updated Insertion**: Every message is read first, attachments are saved to Drive, and the complete thread is inserted at the top under a pending marker. If anything fails, what was inserted is removed and the old copy stays.
 
-4. **Content Removal**: If found, all paragraphs from the thread separator backwards to the previous separator (or document start) are removed
-
-5. **Updated Insertion**: The complete thread with all messages (including new ones) is inserted at the top
+4. **Content Removal**: Only then are all paragraphs from the old thread separator backwards to the previous separator (or document start) removed, and the new copy's marker is finalised. A failed attempt is cleaned up and retried on the next run, and a retry does not save attachments again.
 
 **Result**: Each thread appears exactly once in the document, always showing the latest content.
 
@@ -135,8 +133,9 @@ The script prevents duplicate thread content when new messages arrive on existin
 
 **Thread Order** (in document):
 
-- Threads are sorted by last message date
-- Newest threads appear at the top
+- Threads are sorted by last message date and processed oldest-first
+- Since each thread is prepended, the newest thread within each run ends up at the top (an older thread labelled later goes on top of earlier runs)
+- Each run processes up to `batchSize` successfully saved and relabelled threads per configuration, starting with the oldest. A thread that fails keeps its trigger label, uses no slot and is retried next run; a run stops starting new threads near the 4 minute time limit. Unprocessed threads keep the trigger label for the next run. Threads that keep failing are retried first every run, so a run spends time on them and can start newer threads later than it otherwise would
 - Sorting happens before processing to ensure consistent order regardless of Gmail API's return order
 
 **Message Order** (within each thread):
@@ -211,11 +210,12 @@ Open `Config.gs` and update the `PROCESS_CONFIG` array.
 function getProcessConfig() {
   return [
     {
-      // The label that triggers the script
+      // The label that triggers the script. It is REMOVED once a thread is saved,
+      // so use a dedicated "save this" label.
       // NOTE: For nested labels, use the full path: "Parent/Child"
       triggerLabel: 'Projects/school-mcaa',
-      driveFolderId: 'YOUR_GOOGLE_DRIVE_FOLDER_ID',
-      docsPrefix: '[SCHOOL-DOCS] ',
+
+      // The label added after saving, when the trigger label is removed
       processedLabel: 'Projects/school-mcaa-archived',
 
       // The Google Doc ID found in step 3
@@ -224,8 +224,8 @@ function getProcessConfig() {
       // The Drive Folder ID found in step 3
       folderId: 'YOUR_DRIVE_FOLDER_ID_HERE',
 
-      // Optional: number of emails/threads to process per execution (default is 250)
-      // Adjust this if you hit script timeouts during processing or rebuilds.
+      // Optional: maximum number of threads to process per run (default is 250)
+      // Lower this if you hit script timeouts during processing or rebuilds.
       batchSize: 250,
     },
   ]
@@ -240,8 +240,11 @@ function getProcessConfig() {
 2. Click **Run**.
 3. Grant permissions when prompted (access to Gmail, Drive, and Docs).
 4. Check the **Execution Log** for progress.
+5. If the label holds more than `batchSize` threads, run it again (or let the [automatic trigger](#automation-optional) do so) until no threads have the trigger label.
 
 ### Rebuilding Documents
+
+> **Warning:** Do not keep notes in this Doc. `rebuildAllDocs` clears the entire Doc, and a normal run also removes the old copy of any thread that is labelled again, back to the previous thread marker or the start of the Doc. That includes a note typed above it, and the newest thread (the one most likely to get a reply) is on top. Keep notes elsewhere.
 
 If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to regenerate documents with new processing rules:
 
@@ -249,7 +252,8 @@ If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to 
 2. Click **Run** - this will:
    - Clear all configured Google Docs
    - Move all processed/archived emails back to their trigger labels
-3. Then run `storeEmailsAndAttachments` to reprocess all emails with the updated logic.
+3. If the log says the rebuild paused, run `rebuildAllDocs` again until it reports that preparation is complete.
+4. Then run `storeEmailsAndAttachments` to reprocess the emails with the updated logic, repeating until no threads have the trigger label.
 
 **Note:** The rebuild process moves (not copies) emails back to trigger labels, ensuring all emails are reprocessed exactly once with the latest logic while maintaining incremental processing to avoid script timeouts.
 
@@ -276,9 +280,9 @@ The script uses regex patterns to clean the email body. It specifically looks fo
 
 To prevent excessive blank lines in the generated documents, the script normalizes line breaks:
 
-- **Behavior:** All consecutive newlines (2 or more) are replaced with a single newline.
+- **Behavior:** Runs of three or more consecutive newlines are replaced with two, so single blank lines between paragraphs are kept.
 - **Rationale:** When `insertParagraph()` inserts text into Google Docs, each `\n` character creates a paragraph break. Multiple consecutive newlines would create excessive blank lines, making documents unnecessarily long and harder to read.
-- **Impact:** Email signatures and formatted content appear compact without blank lines while preserving all content.
+- **Impact:** Email signatures and formatted content appear compact, with at most one blank line between paragraphs, while preserving all content.
 
 **Example:**
 
@@ -300,8 +304,11 @@ After normalization (as it appears in the document):
 
 ```
 Thank you!
+
 John Doe
+
 Software Engineer
+
 Acme Corp
 ```
 
