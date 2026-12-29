@@ -188,6 +188,43 @@ describe('settings kept in a file not named config', () => {
     expect(findConfigFile([manifest, file], id)).toBe(file)
   })
 
+  test('findConfigFile does not take a comparison for the settings file', () => {
+    const helper = {
+      name: 'Helper',
+      type: 'SERVER_JS',
+      source:
+        'if (BRIEFING_CONFIGS === undefined) {}\nif (SYNC_CONFIGS == 1) {}',
+    }
+    const real = {
+      name: 'Config',
+      type: 'SERVER_JS',
+      source: 'var SYNC_CONFIGS = []',
+    }
+    expect(findConfigFile([manifest, helper], SHEETS)).toBeUndefined()
+    expect(findConfigFile([manifest, helper], BRIEFING)).toBeUndefined()
+    expect(findConfigFile([manifest, helper, real], SHEETS)).toBe(real)
+  })
+
+  test('findConfigFile prefers the main declaration over legacy variables', () => {
+    const helper = {
+      name: 'Helper',
+      type: 'SERVER_JS',
+      source: "var SHEET_NAME = 'Log'",
+    }
+    const real = {
+      name: 'Config',
+      type: 'SERVER_JS',
+      source: 'var SYNC_CONFIGS = []',
+    }
+    const legacy = {
+      name: 'Old',
+      type: 'SERVER_JS',
+      source: "var SPREADSHEET_ID = 'x'",
+    }
+    expect(findConfigFile([manifest, helper, real], SHEETS)).toBe(real)
+    expect(findConfigFile([manifest, helper, legacy], SHEETS)).toBe(helper)
+  })
+
   test('findConfigFile ignores code, setup, comments and unrelated files', () => {
     const files = [
       manifest,

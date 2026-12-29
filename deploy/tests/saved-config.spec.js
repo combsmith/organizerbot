@@ -453,6 +453,59 @@ test.describe('Configure', () => {
     expect(state.puts).toBe(0)
   })
 
+  test('changing a text field back after a save is saved again', async ({
+    page,
+  }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.gmail,
+      files: deployedFiles(TOOLS.gmail, GMAIL_CONFIG),
+    })
+    const form = await openForm(page)
+    await field(form, 'docId').fill('doc-WRONG')
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('doc-WRONG')
+    await field(form, 'docId').fill('doc-1')
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('doc-1')
+    expect(sourceOf(state, 'config')).not.toContain('doc-WRONG')
+  })
+
+  test('changing a dropdown back after a save is saved again', async ({
+    page,
+  }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.gmail,
+      files: deployedFiles(TOOLS.gmail, GMAIL_CONFIG),
+    })
+    const form = await openForm(page)
+    await field(form, 'processedLabel').selectOption('receipts')
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain("processedLabel: 'receipts'")
+    await field(form, 'processedLabel').selectOption('receipts-archived')
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('receipts-archived')
+    expect(sourceOf(state, 'config')).not.toContain(
+      "processedLabel: 'receipts'"
+    )
+  })
+
+  test('clearing the placeholder recipient removes the placeholder address', async ({
+    page,
+  }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.briefing,
+      files: deployedFiles(
+        TOOLS.briefing,
+        "var BRIEFING_CONFIGS = [{ emailRecipients: ['you@example.com'] }]\n"
+      ),
+    })
+    const form = await openForm(page)
+    await field(form, 'email').fill('')
+    await save(form)
+    expect(state.puts).toBe(1)
+    expect(sourceOf(state, 'config')).not.toContain('you@example.com')
+  })
+
   test('Briefing: the template placeholder becomes the signed-in address', async ({
     page,
   }) => {

@@ -613,17 +613,21 @@ function findConfigFile(files, catalogId) {
   const named = scripts.find((f) => f.name === 'config')
   const declaration = CONFIG_DECLARATIONS[catalogId]
   if (named || !declaration) return named
-  const declares = new RegExp(
-    `\\bfunction\\s+${declaration.name}\\b|\\b${declaration.name}\\s*=` +
-      (catalogId === 'calendar-to-sheets'
-        ? '|\\b(?:SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\\s*='
-        : '')
+  const isNamed = (f) => f.name !== 'code' && f.name !== 'setup'
+  // `=` that assigns; never `==`, `===`, `!=`, `<=` or `>=`.
+  const assign = '\\s*=(?!=)'
+  const main = new RegExp(
+    `\\bfunction\\s+${declaration.name}\\b|\\b${declaration.name}${assign}`
   )
-  return scripts.find(
-    (f) =>
-      f.name !== 'code' &&
-      f.name !== 'setup' &&
-      declares.test(maskNonCode(f.source || ''))
+  const legacy = new RegExp(
+    `\\b(?:SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)${assign}`
+  )
+  // The main declaration wins over the legacy variables in any file.
+  const find = (re) =>
+    scripts.find((f) => isNamed(f) && re.test(maskNonCode(f.source || '')))
+  return (
+    find(main) ||
+    (catalogId === 'calendar-to-sheets' ? find(legacy) : undefined)
   )
 }
 
