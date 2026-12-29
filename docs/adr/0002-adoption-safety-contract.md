@@ -265,27 +265,27 @@ var SAFETY_STARTING_SETTINGS = {
 
 `Plan` and `Journal` have the same columns:
 
-| #   | Column      | Contents                                                                                                                                          |
-| :-- | :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1   | Entry ID    | Unique ID of the row                                                                                                                              |
-| 2   | Run ID      | The ID passed to `undoRun(runId)`                                                                                                                 |
-| 3   | Time        | When the row was written (ISO 8601)                                                                                                               |
-| 4   | Function    | The entry point that was running                                                                                                                  |
-| 5   | Item type   | `thread`, `file` or `folder`                                                                                                                      |
-| 6   | Item ID     | Gmail thread ID or Drive file ID                                                                                                                  |
-| 7   | Link        | Opens the item                                                                                                                                    |
-| 8   | Title       | Subject or file name                                                                                                                              |
-| 9   | From        | Sender of the first message; empty for files                                                                                                      |
-| 10  | Action      | What will change, in plain words, such as `Add label OrganizerBot/Review (classifier)`                                                            |
-| 11  | Reason      | The rule, protection entry or AI result behind it                                                                                                 |
-| 12  | Before      | Original state as JSON. Thread: label names, in inbox, in trash, unread, category tab. File: name, parent folder IDs, in trash.                   |
-| 13  | After       | Intended state, in the same form                                                                                                                  |
-| 14  | Status      | `Plan`: `planned`, `no change`, `failed`, `out of date`. `Journal`: `pending`, `done`, `failed`, `undone`, `not undone`.                          |
-| 15  | Note        | Error text, or why an item could not be undone                                                                                                    |
-| 16  | Fingerprint | `Plan` only: used to skip unchanged items ([decision 6](#6-dry-run))                                                                              |
-| 17  | AI result   | `Plan` only: the stored Gemini answer, so later runs recompute the action without a new request                                                   |
-| 19  | Rules hash  | `Plan` only: hash of the protection, trash, age and scope settings the row was computed with                                                      |
-| 18  | Prior state | The item's description and `ai_*` properties (files), and label state on every message (threads, read through Gmail v1), so undo can restore them |
+| #   | Column      | Contents                                                                                                                                                                          |
+| :-- | :---------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Entry ID    | Unique ID of the row                                                                                                                                                              |
+| 2   | Run ID      | The ID passed to `undoRun(runId)`                                                                                                                                                 |
+| 3   | Time        | When the row was written (ISO 8601)                                                                                                                                               |
+| 4   | Function    | The entry point that was running                                                                                                                                                  |
+| 5   | Item type   | `thread`, `file` or `folder`                                                                                                                                                      |
+| 6   | Item ID     | Gmail thread ID or Drive file ID                                                                                                                                                  |
+| 7   | Link        | Opens the item                                                                                                                                                                    |
+| 8   | Title       | Subject or file name                                                                                                                                                              |
+| 9   | From        | Sender of the first message; empty for files                                                                                                                                      |
+| 10  | Action      | What will change, in plain words, such as `Add label OrganizerBot/Review (classifier)`                                                                                            |
+| 11  | Reason      | The rule, protection entry or AI result behind it                                                                                                                                 |
+| 12  | Before      | Original state as JSON. Thread: label names, in inbox, in trash, unread, category tab. File: name, parent folder IDs, in trash, description, `ai_*` properties.                   |
+| 13  | After       | Intended state, in the same form. For files this includes the description and `ai_*` values the tool writes, so undo can tell them from an owner edit.                            |
+| 14  | Status      | `Plan`: `planned`, `no change`, `failed`, `out of date`. `Journal`: `pending`, `done`, `failed`, `undone`, `not undone`.                                                          |
+| 15  | Note        | Error text, or why an item could not be undone                                                                                                                                    |
+| 16  | Fingerprint | `Plan` only: used to skip unchanged items ([decision 6](#6-dry-run))                                                                                                              |
+| 17  | AI result   | `Plan` only: the stored Gemini answer, so later runs recompute the action without a new request                                                                                   |
+| 19  | Rules hash  | `Plan` only: hash of the protection, trash, age and scope settings the row was computed with                                                                                      |
+| 18  | Prior state | The original description and `ai_*` properties (files; the same values as in Before), and label state on every message (threads, read through Gmail v1), so undo can restore them |
 
 Subjects, senders and file names come from other people. They are written as plain text so that one starting with `=` cannot run as a formula. Undo reads the Entry ID, Run ID, Item type, Item ID, Before, After, Prior state and Status columns, and writes only Status and Note.
 
