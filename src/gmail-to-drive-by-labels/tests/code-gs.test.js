@@ -270,6 +270,50 @@ describe.each([
   })
 })
 
+describe('per-configuration error handling in code.gs', () => {
+  test('storeEmailsAndAttachments continues with the next configuration when one fails', () => {
+    // First config: thread with broken attachments
+    const firstServices = createServices([1])
+    const [message] = firstServices.threads[0].getMessages()
+    message.getAttachments = () => {
+      throw new Error('attachment unavailable')
+    }
+    firstServices.threads[0].getMessages = jest.fn(() => [message])
+
+    // Second config: separate thread and label
+    const secondThread = createDatedThread(9)
+    const secondLabel = createPagedLabel()
+    secondLabel.addToThread(secondThread)
+
+    // Run both configs in a single storeEmailsAndAttachments call
+    const context = vm.createContext({
+      ...firstServices.globals,
+      GmailApp: {
+        getUserLabelByName: (name) => {
+          if (name === BASE_CONFIG.triggerLabel) return firstServices.trigger
+          if (name === 'second') return secondLabel
+          return firstServices.archived
+        },
+      },
+      getProcessConfig: () => [
+        BASE_CONFIG,
+        { ...BASE_CONFIG, triggerLabel: 'second' },
+      ],
+    })
+    vm.runInContext(fs.readFileSync(CODE_GS, 'utf8'), context, {
+      filename: CODE_GS,
+    })
+    context.storeEmailsAndAttachments()
+
+    // First config fails (thread stays in trigger)
+    expect(firstServices.trigger.ids()).toEqual(['t1'])
+    // Second config succeeds (thread is processed)
+    expect(secondLabel.ids()).toEqual([])
+    // Both results should be in the doc
+    expect(firstServices.subjects()).toEqual(['Day 9'])
+  })
+})
+
 describe('rebuild of a processed label with more than 500 threads', () => {
   function rebuildServices(count) {
     const processed = createPagedLabel()
