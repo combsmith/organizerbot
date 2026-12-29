@@ -79,6 +79,7 @@ function createDriveFolder(id = 'root') {
     id,
     getFilesByName: (name) =>
       makeIterator(files.filter((f) => f.getName() === name)),
+    getFiles: () => makeIterator(files.slice()),
     createFile: (blob) => {
       const file = createFile(blob.getName ? blob.getName() : 'file', blob)
       files.push(file)
@@ -171,6 +172,9 @@ function createDocument(id = 'doc1') {
           },
           setAttributes: (s) => {
             para.attrs = s
+          },
+          setText: (t) => {
+            para.text = t
           },
           getText: () => para.text,
           removeFromParent: () => {

@@ -7,6 +7,10 @@
 
 const { getCleanBody, getFileHash } = require('../../gas-utils')
 
+// A marker line is the whole paragraph: 30 dashes, then [THREAD:id].
+const THREAD_MARKER_PREFIX = '------------------------------[THREAD:'
+const THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\]\r\n]+\]$/
+
 /**
  * Remove existing thread content from the document by finding the separator
  * containing the given thread ID and deleting all paragraphs from the previous
@@ -20,13 +24,13 @@ function removeExistingThread(body, threadId) {
   if (!threadId) return false
 
   const paragraphs = body.getParagraphs()
-  const threadMarker = `[THREAD:${threadId}]`
+  const threadMarker = `${THREAD_MARKER_PREFIX}${threadId}]`
 
   // Find the separator containing this thread ID
   let threadSeparatorIndex = -1
   for (let i = 0; i < paragraphs.length; i++) {
     const text = paragraphs[i].getText()
-    if (text.includes(threadMarker)) {
+    if (text === threadMarker) {
       threadSeparatorIndex = i
       break
     }
@@ -46,8 +50,9 @@ function removeExistingThread(body, threadId) {
   let threadStartIndex = 0
   for (let i = threadSeparatorIndex - 1; i >= 0; i--) {
     const text = paragraphs[i].getText()
-    // Stop when we hit another thread separator (indicated by [THREAD:])
-    if (text.includes('[THREAD:')) {
+    // Stop at another thread's marker line (mail text that merely quotes a
+    // marker is not one, as it is not a whole line of its own)
+    if (THREAD_MARKER_LINE.test(text)) {
       threadStartIndex = i + 1 // Start after the previous thread separator
       break
     }
@@ -61,10 +66,10 @@ function removeExistingThread(body, threadId) {
   )
 
   // Remove all paragraphs from threadStartIndex to threadSeparatorIndex (inclusive)
-  // Remove in reverse order to avoid index shifting issues
-  for (let i = threadSeparatorIndex; i >= threadStartIndex; i--) {
-    const para = paragraphs[i]
-    para.removeFromParent()
+  // Remove from the top so the marker line goes last: a failure part-way
+  // leaves the marker in place and the next run finishes the removal.
+  for (let i = threadStartIndex; i <= threadSeparatorIndex; i++) {
+    paragraphs[i].removeFromParent()
   }
 
   console.log('[removeExistingThread] Successfully removed thread:', threadId)
@@ -215,12 +220,16 @@ function processSingleAttachment(
  * @param {Object} options - Optional settings (DocumentApp, Utilities, Logger, Session for GAS)
  * @returns {number} Number of paragraphs inserted
  */
+function indentMarkerLines(text) {
+  return text.replace(/^(-{30}\[THREAD:[^\]\r\n]+\])$/gm, ' $1')
+}
+
 function processMessageToDoc(message, body, folder, options = {}) {
   const { DocumentApp, Utilities, Logger } = options
 
   const subject = message.getSubject()
   const rawContent = message.getPlainBody()
-  const cleanContent = getCleanBody(rawContent)
+  const cleanContent = indentMarkerLines(getCleanBody(rawContent))
   const timestamp = message.getDate()
 
   if (Logger) {
@@ -334,29 +343,62 @@ function processMessagesToDoc(messages, body, folder, options = {}) {
 }
 
 /**
- * Sort threads by their last message date in reverse chronological order (newest first).
- * This ensures threads are always processed in the correct order regardless of how
- * the Gmail API returns them or when they were labeled.
+ * Number of threads to handle per run.
  *
- * @param {Array} threads - Array of Gmail thread objects
- * @returns {Array} Sorted array of threads (newest first)
+ * @param {Object} config - Configuration object
+ * @returns {number} config.batchSize, or 250 if missing or not a positive number
  */
+function getBatchSize(config) {
+  const parsed = Number.parseInt(config.batchSize, 10)
+  return parsed > 0 ? parsed : 250
+}
+
+/**
+ * Get every thread carrying the label. Gmail returns at most 500 threads per
+ * call, normally newest first, so finding the oldest requires reading all pages.
+ *
+ * @param {Object} label - Gmail label
+ * @returns {Array} All threads with the label
+ */
+function getAllThreads(label) {
+  const pageSize = 500
+  const threads = []
+  let page
+  do {
+    page = label.getThreads(threads.length, pageSize)
+    threads.push(...page)
+  } while (page.length === pageSize)
+  return threads
+}
+
+/**
+ * Get the time of a thread's last message without loading its messages where
+ * possible (test mocks may not provide getLastMessageDate).
+ *
+ * @param {Object} thread - Gmail thread object
+ * @returns {number} Timestamp in milliseconds
+ */
+function getLastMessageTime(thread) {
+  const date = thread.getLastMessageDate
+    ? thread.getLastMessageDate()
+    : thread.getMessages().at(-1).getDate()
+  return date.getTime()
+}
+
 /**
  * Sort threads by last message date (oldest first) for prepend-based processing.
  * Since messages are prepended at index 0, sorting oldest-first ensures the newest
  * thread is processed last and ends up at the top of the document.
+ * Dates are read once per thread to avoid repeated Gmail calls during the sort.
  *
  * @param {Array} threads - Array of Gmail thread objects
  * @returns {Array} Sorted array of threads (oldest first)
  */
 function sortThreadsByLastMessageDate(threads) {
-  return threads.slice().sort(function (a, b) {
-    const aMessages = a.getMessages()
-    const bMessages = b.getMessages()
-    const aLastDate = aMessages[aMessages.length - 1].getDate().getTime()
-    const bLastDate = bMessages[bMessages.length - 1].getDate().getTime()
-    return aLastDate - bLastDate // Ascending order (oldest first)
-  })
+  return threads
+    .map((thread) => ({ thread, time: getLastMessageTime(thread) }))
+    .sort((a, b) => a.time - b.time)
+    .map(({ thread }) => thread)
 }
 
 /**
@@ -374,6 +416,7 @@ function storeEmailsAndAttachments(configs, processLabelGroupFn) {
     'configurations'
   )
 
+  const runStartTime = new Date().getTime()
   configs.forEach((config, index) => {
     console.log(
       '[storeEmailsAndAttachments] Processing config',
@@ -383,20 +426,84 @@ function storeEmailsAndAttachments(configs, processLabelGroupFn) {
       ':',
       config.triggerLabel
     )
-    processLabelGroupFn(config)
+    // One configuration failing (for example while reading its threads) must
+    // not stop the configurations after it.
+    try {
+      processLabelGroupFn(config, runStartTime)
+    } catch (e) {
+      console.error(
+        '[storeEmailsAndAttachments] Configuration failed, continuing with the next:',
+        config.triggerLabel,
+        e && e.message
+      )
+    }
   })
   console.log('[storeEmailsAndAttachments] Completed all processing')
 }
 
 /**
+ * Finds a file saved earlier under a timestamped name (name_HHmmss.ext) for the
+ * same attachment name whose content matches the blob.
+ *
+ * @param {Object} folder - Drive folder object
+ * @param {string} fileName - Original attachment name
+ * @param {Object} blob - Attachment blob
+ * @param {Function} getFileHash - Returns the SHA-256 hash of a blob
+ * @param {{files: Array|null}} [folderIndex] - Per-run folder listing, filled on first use
+ * @returns {Object|null} The matching saved file, or null
+ */
+function findRenamedCopy(folder, fileName, blob, getFileHash, folderIndex) {
+  let extMatch = /(\.[\w\d_-]+)$/i.exec(fileName)
+  let ext = extMatch ? extMatch[1] : ''
+  let base = fileName.slice(0, fileName.length - ext.length)
+  let escape = function (text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+  let pattern = new RegExp('^' + escape(base) + '_\\d{6}' + escape(ext) + '$')
+  let size = blob.getBytes().length
+  let newHash = null
+  let list = folderIndex && folderIndex.files
+  if (!list) {
+    list = []
+    const iter = folder.getFiles()
+    while (iter.hasNext()) list.push(iter.next())
+    if (folderIndex) folderIndex.files = list
+  }
+  for (let i = 0; i < list.length; i++) {
+    let file = list[i]
+    if (!pattern.test(file.getName()) || file.getSize() !== size) continue
+    if (newHash === null) newHash = getFileHash(blob)
+    if (getFileHash(file.getBlob()) === newHash) return file
+  }
+  return null
+}
+
+/**
+ * Rewrites the marker line of a thread copy, e.g. from a READY id to the
+ * finalised thread id.
+ */
+function renameThreadMarker(body, fromId, toId) {
+  const from = `${THREAD_MARKER_PREFIX}${fromId}]`
+  body.getParagraphs().forEach((para) => {
+    if (para.getText() === from) {
+      para.setText(`${THREAD_MARKER_PREFIX}${toId}]`)
+    }
+  })
+}
+
+/**
  * Processes a single configuration group (Label -> Doc + Folder).
  * Extracts threads from trigger label, processes them, and moves to processed label.
+ * Handles at most config.batchSize threads per run, oldest first.
  *
- * @param {Object} config - Configuration object with triggerLabel, processedLabel, docId, folderId
+ * @param {Object} config - Configuration object with triggerLabel, processedLabel, docId, folderId, batchSize
  * @param {Object} services - GAS services object with GmailApp, DocumentApp, DriveApp, Logger, Utilities, Session
  * @param {Object} helperFns - Helper functions object with getCleanBody, getFileHash, removeExistingThreadFromDoc
+ * @param {number} [runStartTime] - Epoch ms the run started; no new thread is started near the time limit
  */
-function processLabelGroup(config, services, helperFns) {
+function processLabelGroup(config, services, helperFns, runStartTime) {
+  const MAX_EXECUTION_TIME = 4 * 60 * 1000 // leave a buffer under the 6 min limit
+  const startTime = runStartTime || new Date().getTime()
   const { GmailApp, DocumentApp, DriveApp, Logger, Utilities, Session } =
     services
   const { getCleanBody, getFileHash, removeExistingThreadFromDoc } = helperFns
@@ -442,8 +549,8 @@ function processLabelGroup(config, services, helperFns) {
     '[processLabelGroup] Retrieving threads for label:',
     triggerLabelName
   )
-  const threads = triggerLabel.getThreads()
-  if (!threads || threads.length === 0) {
+  const labelledThreads = getAllThreads(triggerLabel)
+  if (labelledThreads.length === 0) {
     Logger.log('No emails found for: ' + triggerLabelName)
     console.log(
       '[processLabelGroup] No threads found for label:',
@@ -451,13 +558,20 @@ function processLabelGroup(config, services, helperFns) {
     )
     return
   }
-  console.log('[processLabelGroup] Found', threads.length, 'threads to process')
 
-  // Sort threads by last message date (newest first) to ensure reverse chronological order
-  // This handles cases where Gmail API returns threads in random order or when older threads are labeled
-  const sortedThreads = sortThreadsByLastMessageDate(threads)
+  // Each thread is prepended to the Doc, so process oldest first to leave the
+  // newest on top. batchSize counts successfully processed threads: a thread that
+  // fails is skipped for this run (and retried next run) without using up a batch
+  // slot, so persistent failures cannot starve newer threads. Threads beyond the
+  // batch keep the trigger label for the next run.
+  const threads = sortThreadsByLastMessageDate(labelledThreads)
+  const batchLimit = getBatchSize(config)
   console.log(
-    '[processLabelGroup] Sorted threads by last message date (newest first)'
+    '[processLabelGroup] Processing up to',
+    batchLimit,
+    'of',
+    labelledThreads.length,
+    'labelled threads, oldest first'
   )
 
   // 3. Open Destination Doc and Folder
@@ -468,6 +582,8 @@ function processLabelGroup(config, services, helperFns) {
     config.folderId
   )
   let doc, body, folder
+  // Folder listing for renamed-copy matching: read once, on the first conflict.
+  const folderIndex = { files: null }
   try {
     doc = DocumentApp.openById(config.docId)
     body = doc.getBody()
@@ -483,197 +599,314 @@ function processLabelGroup(config, services, helperFns) {
 
   // 4. Process Emails
   let totalMessages = 0
-  sortedThreads.forEach((thread, threadIndex) => {
-    const messages = thread.getMessages()
-    const threadId = thread.getId()
-    console.log(
-      '[processLabelGroup] Thread',
-      threadIndex + 1,
-      'has',
-      messages.length,
-      'messages, ID:',
-      threadId
-    )
-
-    // Remove existing thread content if it already exists in the document
-    removeExistingThreadFromDoc(body, threadId)
-
-    // Sort messages by date (oldest first) so when we prepend (insert at index 0),
-    // the newest messages end up at the top of the document
-    messages.sort(function (a, b) {
-      return a.getDate().getTime() - b.getDate().getTime()
-    })
-
-    messages.forEach((message, msgIndex) => {
-      totalMessages++
-      const subject = message.getSubject()
-      const rawContent = message.getPlainBody()
-
-      // Clean Content (removes replies, quote lines, and legal footers)
-      const cleanContent = getCleanBody(rawContent)
+  let succeededThreads = 0
+  let timeLimitReached = false
+  threads.forEach((thread, threadIndex) => {
+    if (succeededThreads >= batchLimit || timeLimitReached) return
+    if (new Date().getTime() - startTime > MAX_EXECUTION_TIME) {
+      timeLimitReached = true
       console.log(
-        '[processLabelGroup] Cleaned content length:',
-        cleanContent.length,
-        'chars (from',
-        rawContent.length,
-        ')'
+        '[processLabelGroup] Approaching time limit, remaining threads keep the trigger label for the next run'
+      )
+      Logger.log('Approaching time limit, stopping early')
+      return
+    }
+    try {
+      const messages = thread.getMessages()
+      const threadId = thread.getId()
+      console.log(
+        '[processLabelGroup] Thread',
+        threadIndex + 1,
+        'has',
+        messages.length,
+        'messages, ID:',
+        threadId
       )
 
-      const timestamp = message.getDate()
+      // Sort messages by date (oldest first) so when we prepend (insert at index 0),
+      // the newest messages end up at the top of the document
+      messages.sort(function (a, b) {
+        return a.getDate().getTime() - b.getDate().getTime()
+      })
 
-      Logger.log('Processing: ' + subject)
-      console.log(
-        '[processLabelGroup] Processing message',
-        msgIndex + 1,
-        ':',
-        subject
-      )
+      // Read and clean every message first, so an unreadable message fails the
+      // thread before anything is saved or the Doc is touched.
+      let messageTexts = messages.map(function (message) {
+        let rawContent = message.getPlainBody()
+        let cleanContent = indentMarkerLines(getCleanBody(rawContent))
+        console.log(
+          '[processLabelGroup] Cleaned content length:',
+          cleanContent.length,
+          'chars (from',
+          rawContent.length,
+          ')'
+        )
+        return {
+          subject: message.getSubject(),
+          timestamp: message.getDate(),
+          cleanContent: cleanContent,
+        }
+      })
 
-      // --- A. Prepend Text to Doc (insert at top, newest first) ---
-      // Note: currentIndex starts at 0 for each message, so each new message
-      // is inserted at the top of the document, pushing previous content down.
-      // This ensures the most recent emails appear first.
-      let currentIndex = 0
+      // Save attachments to Drive before touching the Doc, so a failure here
+      // cannot leave a partial copy of the thread in the Doc.
+      const attachmentLines = messages.map(function (message) {
+        const lines = []
+        // --- B. Save Attachments (CONTENT-BASED DEDUPLICATION) ---
+        const attachments = message.getAttachments()
+        console.log(
+          '[processLabelGroup] Found',
+          attachments.length,
+          'attachments'
+        )
+        if (attachments.length > 0) {
+          lines.push('[Attachments]:')
 
-      const subjectText = 'Subject: ' + (subject || '(No Subject)')
-      const headingPara = body.insertParagraph(currentIndex++, subjectText)
-
-      // Try to set heading, fallback to bold if Doc is busy
-      try {
-        headingPara.setHeading(DocumentApp.ParagraphHeading.HEADING_3)
-      } catch (e) {
-        const style = {}
-        style[DocumentApp.Attribute.BOLD] = true
-        headingPara.setAttributes(style)
-      }
-
-      body.insertParagraph(currentIndex++, 'Date: ' + timestamp)
-      body.insertParagraph(currentIndex++, cleanContent)
-
-      // --- B. Save Attachments (CONTENT-BASED DEDUPLICATION) ---
-      const attachments = message.getAttachments()
-      console.log(
-        '[processLabelGroup] Found',
-        attachments.length,
-        'attachments'
-      )
-      if (attachments.length > 0) {
-        body.insertParagraph(currentIndex++, '[Attachments]:')
-
-        attachments.forEach((att, attIndex) => {
-          console.log(
-            '[processLabelGroup] Processing attachment',
-            attIndex + 1,
-            'of',
-            attachments.length,
-            ':',
-            att.getName()
-          )
-          let fileName = att.getName()
-          const newFileBlob = att.copyBlob()
-          let isDuplicate = false
-
-          // 1. Get all files in folder with this name
-          const existingFiles = folder.getFilesByName(fileName)
-          console.log(
-            '[processLabelGroup] Checking for existing files named:',
-            fileName
-          )
-
-          let existingCount = 0
-          while (existingFiles.hasNext()) {
-            existingCount++
-            const existingFile = existingFiles.next()
+          attachments.forEach((att, attIndex) => {
             console.log(
-              '[processLabelGroup] Comparing with existing file',
-              existingCount
+              '[processLabelGroup] Processing attachment',
+              attIndex + 1,
+              'of',
+              attachments.length,
+              ':',
+              att.getName()
+            )
+            let fileName = att.getName()
+            const newFileBlob = att.copyBlob()
+            let isDuplicate = false
+
+            // 1. Get all files in folder with this name
+            const existingFiles = folder.getFilesByName(fileName)
+            console.log(
+              '[processLabelGroup] Checking for existing files named:',
+              fileName
             )
 
-            // 2. Fast Fail: Compare sizes first
-            if (existingFile.getSize() === newFileBlob.getBytes().length) {
-              console.log('[processLabelGroup] Size match, checking hash')
+            let existingCount = 0
+            while (existingFiles.hasNext()) {
+              existingCount++
+              const existingFile = existingFiles.next()
+              console.log(
+                '[processLabelGroup] Comparing with existing file',
+                existingCount
+              )
 
-              // 3. Deep Check: Compare SHA-256 Hashes (The "Fingerprint")
-              const existingHash = getFileHash(existingFile.getBlob())
-              const newHash = getFileHash(newFileBlob)
+              // 2. Fast Fail: Compare sizes first
+              if (existingFile.getSize() === newFileBlob.getBytes().length) {
+                console.log('[processLabelGroup] Size match, checking hash')
 
-              if (existingHash === newHash) {
-                console.log(
-                  '[processLabelGroup] Hash match - duplicate detected'
-                )
-                isDuplicate = true
-                break // Stop checking, we found the twin
+                // 3. Deep Check: Compare SHA-256 Hashes (The "Fingerprint")
+                const existingHash = getFileHash(existingFile.getBlob())
+                const newHash = getFileHash(newFileBlob)
+
+                if (existingHash === newHash) {
+                  console.log(
+                    '[processLabelGroup] Hash match - duplicate detected'
+                  )
+                  isDuplicate = true
+                  break // Stop checking, we found the twin
+                } else {
+                  console.log(
+                    '[processLabelGroup] Hash mismatch - different content'
+                  )
+                }
               } else {
                 console.log(
-                  '[processLabelGroup] Hash mismatch - different content'
+                  '[processLabelGroup] Size mismatch - different file'
                 )
               }
+            }
+
+            // A retry must also recognise the copy an earlier attempt saved
+            // under a timestamped name, or each retry saves another copy.
+            if (!isDuplicate && existingCount > 0) {
+              let renamedCopy = findRenamedCopy(
+                folder,
+                fileName,
+                newFileBlob,
+                getFileHash,
+                folderIndex
+              )
+              if (renamedCopy) {
+                console.log('[processLabelGroup] Matches earlier renamed copy')
+                isDuplicate = true
+                fileName = renamedCopy.getName()
+              }
+            }
+
+            if (isDuplicate) {
+              Logger.log('Skipping exact duplicate: ' + fileName)
+              console.log('[processLabelGroup] Skipping duplicate:', fileName)
+              lines.push('- [DUPLICATE SKIPPED] ' + fileName)
             } else {
-              console.log('[processLabelGroup] Size mismatch - different file')
+              // It's a new file (or a file with same name but different content)
+
+              // If name exists but content is different, rename to avoid overwrite
+              if (folder.getFilesByName(fileName).hasNext()) {
+                console.log(
+                  '[processLabelGroup] Name conflict detected, adding timestamp'
+                )
+                const timeTag = Utilities.formatDate(
+                  new Date(),
+                  Session.getScriptTimeZone(),
+                  '_HHmmss'
+                )
+                // Insert timestamp before the file extension
+                let newName = fileName.replace(/(\.[\w-]+)$/i, timeTag + '$1')
+                // Fallback if regex fails (files without extension)
+                if (newName === fileName) newName += timeTag
+
+                newFileBlob.setName(newName)
+                fileName = newName // Update for log
+                console.log('[processLabelGroup] Renamed to:', fileName)
+              }
+
+              console.log('[processLabelGroup] Saving new file:', fileName)
+              const file = folder.createFile(newFileBlob)
+              if (folderIndex.files) folderIndex.files.push(file)
+              lines.push('- ' + file.getName())
+              console.log('[processLabelGroup] File saved successfully')
             }
-          }
+          })
+        }
+        return lines
+      })
 
-          if (isDuplicate) {
-            Logger.log('Skipping exact duplicate: ' + fileName)
-            console.log('[processLabelGroup] Skipping duplicate:', fileName)
-            body.insertParagraph(
-              currentIndex++,
-              '- [DUPLICATE SKIPPED] ' + fileName
-            )
-          } else {
-            // It's a new file (or a file with same name but different content)
-
-            // If name exists but content is different, rename to avoid overwrite
-            if (folder.getFilesByName(fileName).hasNext()) {
-              console.log(
-                '[processLabelGroup] Name conflict detected, adding timestamp'
-              )
-              const timeTag = Utilities.formatDate(
-                new Date(),
-                Session.getScriptTimeZone(),
-                '_HHmmss'
-              )
-              // Insert timestamp before the file extension
-              let newName = fileName.replace(/(\.[\w-]+)$/i, timeTag + '$1')
-              // Fallback if regex fails (files without extension)
-              if (newName === fileName) newName += timeTag
-
-              newFileBlob.setName(newName)
-              fileName = newName // Update for log
-              console.log('[processLabelGroup] Renamed to:', fileName)
-            }
-
-            console.log('[processLabelGroup] Saving new file:', fileName)
-            const file = folder.createFile(newFileBlob)
-            body.insertParagraph(currentIndex++, '- ' + file.getName())
-            console.log('[processLabelGroup] File saved successfully')
-          }
-        })
+      // Write the new copy under a pending marker, mark it ready once complete,
+      // and only then swap it for the old copy. A failure while writing removes
+      // what this attempt inserted and keeps the old copy. Leftovers of an
+      // earlier incomplete attempt (PENDING) are cleared first; a complete copy
+      // left by a failed swap (READY) is kept until its replacement is complete.
+      let pendingId = threadId + ':PENDING'
+      let readyId = threadId + ':READY'
+      while (removeExistingThreadFromDoc(body, pendingId)) {
+        // keep clearing until no leftover pending copy remains
       }
 
-      // Add separator - use thread separator for oldest message (first in sorted array)
-      const isOldestMessage = msgIndex === 0
-      if (isOldestMessage) {
-        const threadSeparator =
+      // A ready copy left by a failed swap is complete: treat it as an old copy.
+      if (typeof body.findText === 'function' && body.findText(readyId)) {
+        renameThreadMarker(body, readyId, threadId)
+      }
+
+      // Check for an old copy before inserting the pending one, so new threads
+      // skip the full-document removal scan.
+      let hadOldCopy =
+        typeof body.findText !== 'function' || !!body.findText(threadId)
+
+      let insert = function (index, text) {
+        return body.insertParagraph(index, text)
+      }
+      let pendingSeparator = null
+      try {
+        // Insert the marker first, so any failure leaves it identifiable. Later
+        // inserts go above it, keeping it the last line of this copy.
+        pendingSeparator = insert(
+          0,
+          '------------------------------[THREAD:' + pendingId + ']'
+        )
+        messages.forEach((message, msgIndex) => {
+          totalMessages++
+          let text = messageTexts[msgIndex]
+          let subject = text.subject
+
+          Logger.log('Processing: ' + subject)
+          console.log(
+            '[processLabelGroup] Processing message',
+            msgIndex + 1,
+            ':',
+            subject
+          )
+
+          // --- A. Prepend Text to Doc (insert at top, newest first) ---
+          // Each message is inserted at index 0, pushing previous content down,
+          // so the most recent emails appear first.
+          let currentIndex = 0
+
+          let subjectText = 'Subject: ' + (subject ? subject : '(No Subject)')
+          let headingPara = insert(currentIndex++, subjectText)
+
+          // Try to set heading, fallback to bold if Doc is busy
+          try {
+            headingPara.setHeading(DocumentApp.ParagraphHeading.HEADING_3)
+          } catch (e) {
+            let style = {}
+            style[DocumentApp.Attribute.BOLD] = true
+            headingPara.setAttributes(style)
+          }
+
+          insert(currentIndex++, 'Date: ' + text.timestamp)
+          insert(currentIndex++, text.cleanContent)
+
+          attachmentLines[msgIndex].forEach(function (line) {
+            insert(currentIndex++, line)
+          })
+
+          // The oldest message is followed by the pending marker, which acts as its
+          // separator; the others get a plain one.
+          if (msgIndex > 0) {
+            insert(currentIndex++, '------------------------------')
+          }
+
+          // Pause briefly to allow Google Doc to save (prevents crash)
+          Utilities.sleep(500)
+        })
+
+        // Add a clear separator between threads (after all messages in a thread are processed)
+        if (messages.length > 0) {
+          insert(0, '==============================')
+        }
+      } catch (writeError) {
+        // Remove everything up to and including the pending marker, whether or
+        // not an insert that threw took effect.
+        try {
+          removeExistingThreadFromDoc(body, pendingId)
+        } catch (ignored) {
+          // the next attempt clears the leftover pending copy
+        }
+        throw writeError
+      }
+
+      // The new copy is complete: mark it ready, swap it in for the old copy
+      // (and any ready copy a failed swap left), then finalise its marker.
+      if (pendingSeparator) {
+        pendingSeparator.setText(
+          '------------------------------[THREAD:' + readyId + ']'
+        )
+      }
+      if (hadOldCopy) {
+        while (removeExistingThreadFromDoc(body, threadId)) {
+          // clear the old copy, including any ready copy a failed swap left
+        }
+      }
+      if (pendingSeparator) {
+        pendingSeparator.setText(
           '------------------------------[THREAD:' + threadId + ']'
-        body.insertParagraph(currentIndex++, threadSeparator)
+        )
         console.log(
           '[processLabelGroup] Added thread separator for thread:',
           threadId
         )
-      } else {
-        body.insertParagraph(currentIndex++, '------------------------------')
       }
 
-      // Pause briefly to allow Google Doc to save (prevents crash)
-      Utilities.sleep(500)
-    })
-
-    // 5. Cleanup Labels
-    console.log('[processLabelGroup] Updating labels for thread')
-    triggerLabel.removeFromThread(thread)
-    if (processedLabel) processedLabel.addToThread(thread)
+      // 5. Cleanup Labels
+      console.log('[processLabelGroup] Updating labels for thread')
+      // Add the archived label first: if that fails the thread keeps its trigger
+      // label and is retried, rather than ending up in neither label.
+      if (processedLabel) processedLabel.addToThread(thread)
+      triggerLabel.removeFromThread(thread)
+      succeededThreads++
+    } catch (e) {
+      // Leave the trigger label on this thread so a later run retries it, and
+      // carry on with the remaining threads and configurations.
+      console.error(
+        '[processLabelGroup] Failed to process thread, will retry next run:',
+        e && e.message
+      )
+      Logger.log('Error processing thread: ' + (e && e.message))
+    }
   })
+  // Save before the script lock is released, so a waiting run reads this copy.
+  if (doc && typeof doc.saveAndClose === 'function') doc.saveAndClose()
   console.log('[processLabelGroup] Processed', totalMessages, 'total messages')
   console.log(
     '[processLabelGroup] Completed processing for:',
@@ -747,6 +980,7 @@ function clearRebuildDocument(
     const doc = DocumentApp.openById(config.docId)
     // Clear all content from the document body in a single operation
     doc.getBody().setText('')
+    if (typeof doc.saveAndClose === 'function') doc.saveAndClose()
     console.log('[rebuildDoc] Document cleared')
 
     // Move to next phase
@@ -785,7 +1019,7 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
     'threads processed'
   )
 
-  const threads = processedLabel.getThreads()
+  const threads = getAllThreads(processedLabel)
   console.log('[rebuildDoc] Found', threads.length, 'threads to move')
 
   // Process in batches, always from index 0 since we're removing items
@@ -845,8 +1079,7 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
 function rebuildDoc(config, services) {
   const { GmailApp, DocumentApp, PropertiesService } = services
   const maxExecutionTime = 4 * 60 * 1000 // 4 minutes (leaving 2 min buffer for 6 min limit)
-  const parsedBatchSize = Number.parseInt(config.batchSize, 10)
-  const batchSize = parsedBatchSize > 0 ? parsedBatchSize : 250
+  const batchSize = getBatchSize(config)
   const startTime = Date.now()
 
   console.log('[rebuildDoc] Starting rebuild for:', config.triggerLabel)
@@ -914,6 +1147,7 @@ module.exports = {
   processMessagesToDoc,
   sortThreadsByLastMessageDate,
   removeExistingThread,
+  findRenamedCopy,
   resolveAttachmentName,
   storeEmailsAndAttachments,
   processLabelGroup,
