@@ -717,7 +717,9 @@ function parseConfigSource(catalogId, source) {
         /\b(SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\s*=\s*/g
       )) {
         const start = match.index + match[0].length
-        const { value } = parseConfigLiteral(source, masked, start)
+        const { value, end } = parseConfigLiteral(source, masked, start)
+        // Only a new statement may follow, so `'a' + 'b'` is refused.
+        if (!/^\s*($|[;,}\w$])/.test(masked.slice(end))) return null
         legacyEntry = { ...legacyEntry, [legacyKeys[match[1]]]: value }
       }
     }

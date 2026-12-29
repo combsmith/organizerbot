@@ -197,6 +197,7 @@ b',
     ['a use with no declaration', 'fill(SYNC_CONFIGS)'],
     ['unrelated code', 'function other() {}'],
     ['a computed legacy value', 'var SPREADSHEET_ID = getId()'],
+    ['a concatenated legacy value', "var SPREADSHEET_ID = 'sheet-' + '123'"],
   ])('refuses %s', (_, source) => {
     expect(parseConfigSource(SHEETS, source)).toBeNull()
   })

@@ -993,7 +993,9 @@
               /\b(SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\s*=\s*/g
             )) {
               const start = match.index + match[0].length
-              const { value } = parseConfigLiteral(source, masked, start)
+              const { value, end } = parseConfigLiteral(source, masked, start)
+              // Only a new statement may follow, so 'a' + 'b' is refused.
+              if (!/^\s*($|[;,}\w$])/.test(masked.slice(end))) return null
               legacyEntry = { ...legacyEntry, [legacyKeys[match[1]]]: value }
             }
           }
@@ -1956,7 +1958,9 @@
         }
         if (gen !== authGeneration) return
 
-        const configFile = files.find((f) => f.name === 'config')
+        const configFile = files.find(
+          (f) => f.name === 'config' && f.type === 'SERVER_JS'
+        )
         const config = parseConfigSource(catalogId, configFile?.source || '')
         if (!config) {
           delete container.dataset.rendered
@@ -2441,7 +2445,9 @@
           // Fetch current project content
           const files = await readProjectFiles(scriptId)
           if (gen !== authGeneration) return
-          const configFile = files.find((f) => f.name === 'config')
+          const configFile = files.find(
+            (f) => f.name === 'config' && f.type === 'SERVER_JS'
+          )
           const currentSource = configFile?.source || ''
           const current = parseConfigSource(catalogId, currentSource)
           if (
