@@ -130,10 +130,13 @@ describe('rebuildDoc', () => {
   test('clears empty document without errors', () => {
     // Setup: Create labels
     global.GmailApp.createLabel('test-label')
+    global.GmailApp.createLabel('test-label-archived')
 
     // Setup: Create empty document
     const doc = global.DocumentApp.openById('doc-1')
     const body = doc.getBody()
+    const setText = jest.fn()
+    doc.getBody = () => ({ ...body, setText })
 
     // Verify initial state
     expect(body.getParagraphs()).toHaveLength(0)
@@ -148,6 +151,9 @@ describe('rebuildDoc', () => {
 
     // Should not throw
     expect(() => rebuildDoc(config)).not.toThrow()
+
+    // The clearing code was reached
+    expect(setText).toHaveBeenCalledWith('')
 
     // Document should still be empty
     expect(body.getParagraphs()).toHaveLength(0)
@@ -427,6 +433,8 @@ describe('rebuildAllDocs', () => {
     global.GmailApp.createLabel('label-1-archived')
     global.GmailApp.createLabel('label-2')
     global.GmailApp.createLabel('label-2-archived')
+    global.GmailApp.__addThreadWithLabels(['label-1-archived'], [])
+    global.GmailApp.__addThreadWithLabels(['label-2-archived'], [])
 
     const doc1 = global.DocumentApp.openById('doc-1')
     const doc2 = global.DocumentApp.openById('doc-2')

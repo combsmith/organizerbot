@@ -1,4 +1,4 @@
-// @version 1.0.3
+// @version 1.0.4
 /**
  * Main function to trigger the processing of emails.
  * Reads settings from Config.gs
@@ -161,7 +161,8 @@ function removeExistingThreadFromDoc(body, threadId) {
   return true
 }
 
-// Returned by rebuildDoc when the archive label is missing.
+// Returned by rebuildDoc when a label is missing, or when the Doc has content but
+// no archived thread could restore it.
 var REBUILD_SKIPPED = 'skipped'
 
 /**
@@ -175,8 +176,9 @@ var REBUILD_SKIPPED = 'skipped'
  * when it needs to pause. In that case, rebuildAllDocs() stops processing the remaining
  * configurations and logs that it should be run again to continue the rebuild.
  *
- * A configuration whose archive label is missing is skipped without changes; the others are
- * still rebuilt, and the final message lists the skipped ones instead of reporting completion.
+ * A configuration with a missing label, or with no archived threads to restore its Doc from,
+ * is skipped without changes; the others are still rebuilt, and the final message lists the
+ * skipped ones instead of reporting completion.
  *
  * When all configurations have been successfully rebuilt in one or more runs, this function
  * logs that rebuild preparation is complete and instructs the caller to run
@@ -223,8 +225,8 @@ function runRebuildAllDocs() {
 
   if (skipped.length > 0) {
     console.error(
-      '[rebuildAllDocs] Skipped and not ready, fix the archive label before' +
-        ' running storeEmailsAndAttachments(): ' +
+      '[rebuildAllDocs] Skipped and not ready, fix the problem logged above for' +
+        ' each before running storeEmailsAndAttachments(): ' +
         skipped.join(', ')
     )
   } else if (completed) {
@@ -236,10 +238,66 @@ function runRebuildAllDocs() {
 }
 
 /**
+ * Message for a rebuild skipped because labels are missing: names each missing
+ * label and how to fix it.
+ */
+function missingLabelsMessage(config, triggerLabel, processedLabel) {
+  var missing = []
+  var fixes = []
+  if (!triggerLabel) {
+    missing.push('trigger label: ' + config.triggerLabel)
+    fixes.push(
+      'If the trigger label was renamed, set triggerLabel to its current name.' +
+        ' If it was deleted, create it again.'
+    )
+  }
+  if (!processedLabel) {
+    missing.push('archive label: ' + config.processedLabel)
+    fixes.push(
+      'If the archive label was renamed, set processedLabel to its current' +
+        ' name. If it was deleted, create it again and add it to the saved emails.'
+    )
+  }
+  return (
+    'Not found: ' +
+    missing.join(', ') +
+    '. The rebuild of ' +
+    config.triggerLabel +
+    ' was skipped and nothing was changed for this configuration. ' +
+    fixes.join(' ') +
+    ' Then run rebuildAllDocs() again.'
+  )
+}
+
+/**
+ * Message for a rebuild skipped because no archived thread could restore the Doc.
+ */
+function nothingToRestoreMessage(config) {
+  return (
+    'Archive label ' +
+    config.processedLabel +
+    ' has no emails, but the Doc is not empty, so clearing it would lose its' +
+    ' text. The rebuild of ' +
+    config.triggerLabel +
+    ' was skipped and nothing was changed for this configuration. If the saved' +
+    ' emails are under another label, set processedLabel to that label, or add ' +
+    config.processedLabel +
+    ' to them. To clear the Doc on purpose, empty it by hand. Then run' +
+    ' rebuildAllDocs() again.'
+  )
+}
+
+/** Whether the Doc body holds any text (blank lines do not count) or image. */
+function hasContent(body) {
+  return body.getText().trim() !== '' || body.getImages().length > 0
+}
+
+/**
  * Rebuilds a single document by clearing it and moving processed emails back to trigger label.
  * Uses batching and state tracking to handle large label sets without timing out.
  * Returns true if completed, false if needs to continue in another execution, or
- * REBUILD_SKIPPED if the archive label is missing (nothing is changed).
+ * REBUILD_SKIPPED if a label is missing, or if the Doc has content but the archive label
+ * has no threads (nothing is changed).
  */
 function rebuildDoc(config) {
   return withScriptLock('rebuildDoc', function () {
@@ -264,25 +322,16 @@ function runRebuildDoc(config) {
   var triggerLabel = GmailApp.getUserLabelByName(triggerLabelName)
   var processedLabel = GmailApp.getUserLabelByName(processedLabelName)
 
-  if (!triggerLabel) {
-    console.error('[rebuildDoc] Trigger label not found:', triggerLabelName)
-    Logger.log('Trigger label not found: ' + triggerLabelName)
-    return true // Nothing to do, consider complete
-  }
-
-  if (!processedLabel) {
-    // Clearing the Doc now would erase text that no thread could restore. Any
+  if (!triggerLabel || !processedLabel) {
+    // Clearing the Doc now would erase text that could not be restored. Any
     // saved state is kept, so an interrupted rebuild continues later.
-    var message =
-      'Archive label not found: ' +
-      processedLabelName +
-      '. The rebuild of ' +
-      triggerLabelName +
-      ' was skipped and nothing was changed. If the label was renamed, set' +
-      ' processedLabel to its current name. If it was deleted, create it again' +
-      ' and add it to the saved emails. Then run rebuildAllDocs() again.'
-    console.error('[rebuildDoc] ' + message)
-    Logger.log(message)
+    var missingMessage = missingLabelsMessage(
+      config,
+      triggerLabel,
+      processedLabel
+    )
+    console.error('[rebuildDoc] ' + missingMessage)
+    Logger.log(missingMessage)
     return REBUILD_SKIPPED
   }
 
@@ -292,10 +341,18 @@ function runRebuildDoc(config) {
   var state = rebuildState ? JSON.parse(rebuildState) : { phase: 'clear_doc' }
 
   if (state.phase === 'clear_doc') {
+    var hasArchivedThreads = processedLabel.getThreads(0, 1).length > 0
     console.log('[rebuildDoc] Clearing document:', config.docId)
     try {
       var doc = DocumentApp.openById(config.docId)
       var body = doc.getBody()
+
+      if (!hasArchivedThreads && hasContent(body)) {
+        var nothingMessage = nothingToRestoreMessage(config)
+        console.error('[rebuildDoc] ' + nothingMessage)
+        Logger.log(nothingMessage)
+        return REBUILD_SKIPPED
+      }
 
       // Clear all content from the document body in a single operation
       body.setText('')
@@ -464,12 +521,37 @@ function processLabelGroup(config, runStartTime) {
   var triggerLabelName = config.triggerLabel
   var processedLabelName = config.processedLabel
 
-  // 1. Validate Labels
+  // 1. Validate the trigger label
   console.log('[processLabelGroup] Looking up trigger label:', triggerLabelName)
   var triggerLabel = GmailApp.getUserLabelByName(triggerLabelName)
-  var processedLabel = GmailApp.getUserLabelByName(processedLabelName)
 
-  // Create processed label if it doesn't exist
+  if (!triggerLabel) {
+    Logger.log('Trigger label not found: ' + triggerLabelName)
+    console.error(
+      '[processLabelGroup] Trigger label not found:',
+      triggerLabelName
+    )
+    return
+  }
+
+  // 2. Get Threads
+  console.log(
+    '[processLabelGroup] Retrieving threads for label:',
+    triggerLabelName
+  )
+  var labelledThreads = getAllThreads(triggerLabel)
+  if (labelledThreads.length === 0) {
+    Logger.log('No emails found for: ' + triggerLabelName)
+    console.log(
+      '[processLabelGroup] No threads found for label:',
+      triggerLabelName
+    )
+    return
+  }
+
+  // Create a missing archive label only now that a thread is waiting: an empty
+  // one would hide from rebuildDoc that the saved threads are not under it.
+  var processedLabel = GmailApp.getUserLabelByName(processedLabelName)
   if (!processedLabel) {
     console.log(
       '[processLabelGroup] Processed label not found, creating:',
@@ -495,30 +577,6 @@ function processLabelGroup(config, runStartTime) {
       )
       return
     }
-  }
-
-  if (!triggerLabel) {
-    Logger.log('Trigger label not found: ' + triggerLabelName)
-    console.error(
-      '[processLabelGroup] Trigger label not found:',
-      triggerLabelName
-    )
-    return
-  }
-
-  // 2. Get Threads
-  console.log(
-    '[processLabelGroup] Retrieving threads for label:',
-    triggerLabelName
-  )
-  var labelledThreads = getAllThreads(triggerLabel)
-  if (labelledThreads.length === 0) {
-    Logger.log('No emails found for: ' + triggerLabelName)
-    console.log(
-      '[processLabelGroup] No threads found for label:',
-      triggerLabelName
-    )
-    return
   }
 
   // Each thread is prepended to the Doc, so process oldest first to leave the
