@@ -2840,6 +2840,48 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       expect(sheet.__getRows()[0][7]).toBeFalsy()
     })
 
+    test('an interrupted run keeps the deleted-ID history for the resumed run', () => {
+      const range = ['2020-01-01', '2022-01-01']
+      ;[
+        '2020-12-13T09:00:00.000Z',
+        '2020-12-20T09:00:00.000Z',
+        '2021-02-03T09:00:00.000Z',
+      ].forEach(seriesRow)
+      code.syncCalendarToSheetGAS(...range)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      const realGetEvents = calendar.getEvents.bind(calendar)
+      let calls = 0
+      jest.spyOn(calendar, 'getEvents').mockImplementation((...a) => {
+        if (++calls === 2) throw new Error('timeout')
+        return realGetEvents(...a)
+      })
+      expect(() => code.syncCalendarToSheetGAS(...range)).toThrow('timeout')
+      calendar.getEvents.mockRestore()
+      // Resume from the checkpoint; the first chunk's deletions must be remembered
+      code.syncCalendarToSheetGAS(undefined, range[1])
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-02-04T09:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('the deleted-ID history is cleared when a run finishes, and falls back to blocking all adoption when unreadable or oversized', () => {
+      const props = PropertiesService.getUserProperties()
+      const key = code.getDeletedIdsKey(undefined)
+      props.setProperty(key, 'not json')
+      expect([...code.loadDeletedIds()]).toEqual(['*'])
+      code.saveDeletedIds(undefined, new Set(['x'.repeat(9000)]))
+      expect(props.getProperty(key)).toBe('["*"]')
+      code.saveDeletedIds(undefined, new Set(['a']))
+      expect([...code.loadDeletedIds()]).toEqual(['a'])
+      code.clearCheckpoint(undefined)
+      expect(props.getProperty(key)).toBeNull()
+      oneOff('2021-02-04T09:00:00.000Z')
+      code.syncCalendarToSheetGAS('2021-01-01', '2021-03-01')
+      expect(props.getProperty(key)).toBeNull()
+    })
+
     test('a one-off moved back to an earlier chunk still keeps its note', () => {
       const range = ['2020-12-12', '2022-01-01']
       oneOff('2021-12-12T10:00:00.000Z')

@@ -12,6 +12,8 @@
 const CHECKPOINT_PREFIX = 'calendar_to_sheets_last_sync_'
 const DEFAULT_SYNC_WINDOW_MS = 365 * 24 * 60 * 60 * 1000 // 1 year in milliseconds
 const TAIL_MERGE_WINDOW_MS = 10 * 60 * 1000 // 10 minutes
+const DELETED_IDS_ALL = '*' // history unknown or too large: block all adoption
+const DELETED_IDS_MAX_LENGTH = 8000 // script properties hold about 9 KB
 // Column headings, in the same order as the values returned by eventToRowGAS
 const HEADER_ROW = [
   'id',
@@ -119,10 +121,56 @@ function saveLastSyncTime(cfg, timestamp) {
 }
 
 /**
+ * Properties key for the IDs whose rows earlier chunks of an unfinished run
+ * deleted. Kept next to the checkpoint so a resumed run still knows them.
+ */
+function getDeletedIdsKey(cfg) {
+  return getCheckpointKey(cfg) + '_deletedIds'
+}
+
+/**
+ * Load the deleted-ID history saved with the checkpoint. A value that cannot
+ * be read is treated as "unknown", which blocks all non-recurring adoption
+ * ('*') rather than risking a note on the wrong event.
+ */
+function loadDeletedIds(cfg) {
+  const stored = PropertiesService.getUserProperties().getProperty(
+    getDeletedIdsKey(cfg)
+  )
+  if (stored === null || stored === undefined) return new Set()
+  try {
+    const ids = JSON.parse(stored)
+    if (Array.isArray(ids)) return new Set(ids)
+  } catch (e) {
+    // fall through to the conservative result
+  }
+  return new Set([DELETED_IDS_ALL])
+}
+
+/**
+ * Save the deleted-ID history with the checkpoint. A script property holds
+ * about 9 KB, so an oversized history collapses to '*' (block all adoption).
+ */
+function saveDeletedIds(cfg, deletedIds) {
+  const props = PropertiesService.getUserProperties()
+  const key = getDeletedIdsKey(cfg)
+  if (!deletedIds || deletedIds.size === 0) {
+    props.deleteProperty(key)
+    return
+  }
+  let json = JSON.stringify([...deletedIds])
+  if (json.length > DELETED_IDS_MAX_LENGTH) {
+    json = JSON.stringify([DELETED_IDS_ALL])
+  }
+  props.setProperty(key, json)
+}
+
+/**
  * Clear checkpoint for a calendar (useful for full re-sync).
  */
 function clearCheckpoint(cfg) {
   const key = getCheckpointKey(cfg)
+  PropertiesService.getUserProperties().deleteProperty(getDeletedIdsKey(cfg))
   console.log(
     '[clearCheckpoint] Clearing checkpoint for calendar:',
     cfg?.calendarId || 'default'
@@ -228,7 +276,7 @@ function reconcileMovedOccurrencesGAS(
     if (adds.length !== 1) continue
     let candidates = unmatchedById.get(id) || []
     if (nonRecurringIds?.has(id)) {
-      if (deletedIds?.has(id)) continue
+      if (deletedIds?.has(id) || deletedIds?.has(DELETED_IDS_ALL)) continue
     } else {
       candidates = candidates.filter(([, ex]) => isDeletable(ex))
     }
@@ -409,7 +457,7 @@ function syncCalendarToSheetGAS(startIso, endIso) {
   let currentStart = start
   let iterationCount = 0
   const maxIterations = 100 // Safety limit to prevent infinite loops
-  const deletedIds = new Set() // IDs whose rows earlier chunks deleted
+  const deletedIds = loadDeletedIds(cfg) // IDs whose rows earlier chunks deleted
 
   while (currentStart < end && iterationCount < maxIterations) {
     // Calculate the end of this chunk (SYNC_WINDOW from current start, but not beyond target end)
@@ -430,6 +478,7 @@ function syncCalendarToSheetGAS(startIso, endIso) {
     _syncCalendarToSheetGAS(cfg, currentStart, effectiveEnd, deletedIds)
 
     // Checkpoint after each successful chunk
+    saveDeletedIds(cfg, deletedIds)
     saveLastSyncTime(cfg, effectiveEnd)
     console.log(
       '[syncCalendarToSheetGAS] Checkpointed:',
@@ -439,6 +488,11 @@ function syncCalendarToSheetGAS(startIso, endIso) {
     // Move to next chunk
     currentStart = effectiveEnd
     iterationCount++
+  }
+
+  if (currentStart >= end) {
+    // Run finished: the history only matters for resuming an interrupted run
+    saveDeletedIds(cfg, null)
   }
 
   if (iterationCount >= maxIterations) {
@@ -484,7 +538,7 @@ function syncAllCalendarsToSheetsGAS(startIso, endIso) {
       let currentStart = start
       let iterationCount = 0
       const maxIterations = 100 // Safety limit to prevent infinite loops
-      const deletedIds = new Set() // IDs whose rows earlier chunks deleted
+      const deletedIds = loadDeletedIds(cfgs[i]) // IDs whose rows earlier chunks deleted
 
       while (currentStart < end && iterationCount < maxIterations) {
         // Calculate the end of this chunk (1 year from current start, but not beyond target end)
@@ -509,6 +563,7 @@ function syncAllCalendarsToSheetsGAS(startIso, endIso) {
         _syncCalendarToSheetGAS(cfgs[i], currentStart, effectiveEnd, deletedIds)
 
         // Checkpoint after each successful chunk
+        saveDeletedIds(cfgs[i], deletedIds)
         saveLastSyncTime(cfgs[i], effectiveEnd)
         console.log(
           '[syncAllCalendarsToSheetsGAS] Checkpointed calendar',
@@ -520,6 +575,10 @@ function syncAllCalendarsToSheetsGAS(startIso, endIso) {
         // Move to next chunk
         currentStart = effectiveEnd
         iterationCount++
+      }
+
+      if (currentStart >= end) {
+        saveDeletedIds(cfgs[i], null)
       }
 
       if (iterationCount >= maxIterations) {
@@ -624,6 +683,9 @@ if (typeof module !== 'undefined' && module.exports) {
     saveLastSyncTime,
     clearCheckpoint,
     getCheckpointKey,
+    getDeletedIdsKey,
+    loadDeletedIds,
+    saveDeletedIds,
     fullResyncCalendarToSheetGAS,
   }
 }
