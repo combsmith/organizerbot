@@ -254,7 +254,17 @@ If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to 
    - Clear all configured Google Docs
    - Move all processed/archived emails back to their trigger labels
 3. If the log says the rebuild paused, run `rebuildAllDocs` again until it reports that preparation is complete.
-4. Then run `storeEmailsAndAttachments` to reprocess the emails with the updated logic, repeating until no threads have the trigger label.
+4. If the log lists skipped configurations, fix their archive labels (see below) and run `rebuildAllDocs` again.
+5. Then run `storeEmailsAndAttachments` to reprocess the emails with the updated logic, repeating until no threads have the trigger label.
+
+**Missing archive label:** If a configuration's archive label (`processedLabel`) does not exist, for example because it was renamed, deleted or misspelled in the settings, that configuration is skipped: its Doc, labels and saved rebuild progress stay as they are. The log names the label, the other configurations are still rebuilt, and the final message lists the skipped ones as not ready.
+
+- If the label was renamed, set `processedLabel` to its current name.
+- If it was deleted, create it again and add it to the saved emails.
+
+If the label disappeared after the Doc was cleared, the next `rebuildAllDocs` continues where it stopped once the label is back.
+
+Fix the label before `storeEmailsAndAttachments` runs again, and pause its automatic trigger until then: a normal run creates a missing archive label without any emails in it. A label that exists but is empty does not stop a rebuild, so the Doc would be cleared with nothing to put back.
 
 **Note:** The rebuild process moves (not copies) emails back to trigger labels, ensuring all emails are reprocessed exactly once with the latest logic while maintaining incremental processing to avoid script timeouts.
 
