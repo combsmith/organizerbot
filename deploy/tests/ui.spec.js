@@ -416,7 +416,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: '// @version 1.0.1\nfunction main() {}',
+                source: '// @version 1.0.2\nfunction main() {}',
               },
             ],
           }),
@@ -2794,7 +2794,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: '// @version 1.0.1\nfunction main() {}',
+                source: '// @version 1.0.2\nfunction main() {}',
               },
             ],
           }),
@@ -2858,7 +2858,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: '// @version 1.0.1\nfunction main() {}',
+                source: '// @version 1.0.2\nfunction main() {}',
               },
             ],
           }),
@@ -2946,7 +2946,7 @@ test.describe('deploy index.html', () => {
                 name: 'code',
                 type: 'SERVER_JS',
                 source:
-                  '// @version 1.0.1\nfunction storeEmailsAndAttachments() {}',
+                  '// @version 1.0.2\nfunction storeEmailsAndAttachments() {}',
               },
             ],
           }),
