@@ -195,7 +195,9 @@ function isRowStartInWindow(ex, start, end) {
  * and inserts instead: a lost note is visible, a note on the wrong event is not.
  *  - Non-recurring event: adopts the unmatched row with its ID, wherever that
  *    row sits, but only when there is exactly one. A series that became a
- *    one-off can leave several; those all stay deletable.
+ *    one-off can leave several; those all stay deletable. An ID whose rows
+ *    were deleted in an earlier chunk of the same run is never adopted into,
+ *    since the one row left may be a remainder of those several.
  *  - Recurring event: pairs only when the ID has exactly one deletable row
  *    that is no longer wanted and exactly one wanted row with no match.
  */
@@ -203,7 +205,8 @@ function reconcileMovedOccurrencesGAS(
   desiredMap,
   existingMap,
   isDeletable,
-  nonRecurringIds
+  nonRecurringIds,
+  deletedIds
 ) {
   const groupById = (entries) => {
     const m = new Map()
@@ -224,7 +227,9 @@ function reconcileMovedOccurrencesGAS(
   for (const [id, adds] of added) {
     if (adds.length !== 1) continue
     let candidates = unmatchedById.get(id) || []
-    if (!nonRecurringIds?.has(id)) {
+    if (nonRecurringIds?.has(id)) {
+      if (deletedIds?.has(id)) continue
+    } else {
       candidates = candidates.filter(([, ex]) => isDeletable(ex))
     }
     if (candidates.length !== 1) continue
@@ -256,7 +261,7 @@ function getOrCreateSheet(ss, sheetName) {
   return sheet || ss.getSheets()[0]
 }
 
-function _syncCalendarToSheetGAS(cfg, start, end) {
+function _syncCalendarToSheetGAS(cfg, start, end, deletedIds) {
   console.log('[_syncCalendarToSheetGAS] Starting sync with config:', {
     calendarId: cfg?.calendarId,
     spreadsheetId: cfg?.spreadsheetId,
@@ -319,7 +324,8 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
     desiredMap,
     existingMap,
     (ex) => isRowStartInWindow(ex, start, end),
-    nonRecurringIds
+    nonRecurringIds,
+    deletedIds
   )
 
   // Upsert
@@ -365,6 +371,7 @@ function _syncCalendarToSheetGAS(cfg, start, end) {
       // Only delete if the event's start time falls within the sync window
       if (isRowStartInWindow(ex, start, end)) {
         toDelete.push(ex.rowIndex)
+        if (deletedIds) deletedIds.add(ex.values[0])
       }
     }
   }
@@ -402,6 +409,7 @@ function syncCalendarToSheetGAS(startIso, endIso) {
   let currentStart = start
   let iterationCount = 0
   const maxIterations = 100 // Safety limit to prevent infinite loops
+  const deletedIds = new Set() // IDs whose rows earlier chunks deleted
 
   while (currentStart < end && iterationCount < maxIterations) {
     // Calculate the end of this chunk (SYNC_WINDOW from current start, but not beyond target end)
@@ -419,7 +427,7 @@ function syncCalendarToSheetGAS(startIso, endIso) {
       end: effectiveEnd.toISOString(),
     })
 
-    _syncCalendarToSheetGAS(cfg, currentStart, effectiveEnd)
+    _syncCalendarToSheetGAS(cfg, currentStart, effectiveEnd, deletedIds)
 
     // Checkpoint after each successful chunk
     saveLastSyncTime(cfg, effectiveEnd)
@@ -476,6 +484,7 @@ function syncAllCalendarsToSheetsGAS(startIso, endIso) {
       let currentStart = start
       let iterationCount = 0
       const maxIterations = 100 // Safety limit to prevent infinite loops
+      const deletedIds = new Set() // IDs whose rows earlier chunks deleted
 
       while (currentStart < end && iterationCount < maxIterations) {
         // Calculate the end of this chunk (1 year from current start, but not beyond target end)
@@ -497,7 +506,7 @@ function syncAllCalendarsToSheetsGAS(startIso, endIso) {
           { start: currentStart.toISOString(), end: effectiveEnd.toISOString() }
         )
 
-        _syncCalendarToSheetGAS(cfgs[i], currentStart, effectiveEnd)
+        _syncCalendarToSheetGAS(cfgs[i], currentStart, effectiveEnd, deletedIds)
 
         // Checkpoint after each successful chunk
         saveLastSyncTime(cfgs[i], effectiveEnd)

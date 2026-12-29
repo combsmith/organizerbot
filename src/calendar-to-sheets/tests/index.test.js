@@ -2785,6 +2785,75 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
     expect(sheet.__getRows()[0][7]).toBe('my note')
   })
 
+  describe('a non-recurring event does not adopt a row left over from deletions in earlier chunks', () => {
+    const oneOff = (iso) =>
+      calendar.__addEvent({
+        ...createCalendarEvent({
+          id: 'once',
+          title: 'One-off',
+          start: new Date(iso),
+          end: new Date(new Date(iso).getTime() + 30 * 60 * 1000),
+        }),
+        isRecurringEvent: () => false,
+      })
+    const seriesRow = (iso) =>
+      calendar.__addEvent(
+        createCalendarEvent({
+          id: 'once',
+          title: 'Series',
+          start: new Date(iso),
+          end: new Date(new Date(iso).getTime() + 30 * 60 * 1000),
+        })
+      )
+
+    test('explicit range: the one-off gets no note from the last old row', () => {
+      const range = ['2020-01-01', '2022-01-01']
+      ;[
+        '2020-12-13T09:00:00.000Z',
+        '2020-12-20T09:00:00.000Z',
+        '2021-02-03T09:00:00.000Z',
+      ].forEach(seriesRow)
+      code.syncCalendarToSheetGAS(...range)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      code.syncCalendarToSheetGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-02-04T09:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('scheduled sync: a 53-row weekly series leaves no wrong note', () => {
+      const range = ['2020-12-12', '2022-01-01']
+      const first = new Date('2020-12-13T10:00:00.000Z').getTime()
+      for (let i = 0; i < 53; i++) {
+        seriesRow(new Date(first + i * 7 * 86400000).toISOString())
+      }
+      code.syncAllCalendarsToSheetsGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(53)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-12-20T10:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-12-20T10:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('a one-off moved back to an earlier chunk still keeps its note', () => {
+      const range = ['2020-12-12', '2022-01-01']
+      oneOff('2021-12-12T10:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS(...range)
+      sheet.__getRows()[0][7] = 'my note'
+      calendar.__reset()
+      oneOff('2021-03-01T10:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-03-01T10:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBe('my note')
+    })
+  })
+
   test('syncCalendarToSheet ignores start and end values that are not dates', async () => {
     addOccurrence('2026-02-10')
     await syncCalendarToSheet(calendar, sheet, {
