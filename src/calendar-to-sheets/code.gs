@@ -170,7 +170,7 @@ function getRowKey(row) {
 
 /**
  * Non-recurring events keep a stable identity across moves: the sync adopts
- * their existing row even when the start changed.
+ * their existing row even when the start changed, if only one row could match.
  */
 function isNonRecurringGAS(event) {
   return (
@@ -193,8 +193,9 @@ function isRowStartInWindow(ex, start, end) {
  * notes in extra columns. Rows are keyed on ID plus start. When it is unclear
  * which row an occurrence belongs to, nothing is paired and the sync deletes
  * and inserts instead: a lost note is visible, a note on the wrong event is not.
- *  - Non-recurring event: adopts one unmatched row with its ID (the first by
- *    row), wherever that row sits. Any other rows with that ID stay deletable.
+ *  - Non-recurring event: adopts the unmatched row with its ID, wherever that
+ *    row sits, but only when there is exactly one. A series that became a
+ *    one-off can leave several; those all stay deletable.
  *  - Recurring event: pairs only when the ID has exactly one deletable row
  *    that is no longer wanted and exactly one wanted row with no match.
  */
@@ -223,16 +224,13 @@ function reconcileMovedOccurrencesGAS(
   for (const [id, adds] of added) {
     if (adds.length !== 1) continue
     let candidates = unmatchedById.get(id) || []
-    let pick = null
-    if (nonRecurringIds && nonRecurringIds.has(id)) {
-      pick = candidates.slice().sort((a, b) => a[1].rowIndex - b[1].rowIndex)[0]
-    } else {
+    if (!nonRecurringIds?.has(id)) {
       candidates = candidates.filter(([, ex]) => isDeletable(ex))
-      if (candidates.length === 1) pick = candidates[0]
     }
-    if (!pick) continue
-    existingMap.delete(pick[0])
-    existingMap.set(adds[0][0], pick[1])
+    if (candidates.length !== 1) continue
+    const [oldKey, ex] = candidates[0]
+    existingMap.delete(oldKey)
+    existingMap.set(adds[0][0], ex)
   }
 }
 

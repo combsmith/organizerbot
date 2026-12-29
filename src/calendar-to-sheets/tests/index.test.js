@@ -2602,6 +2602,9 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
         isRecurringEvent: () => false,
       })
 
+    const noteOn = (day) =>
+      sheet.__getRows().find((r) => r[2].startsWith(day))[7]
+
     test('a moved non-recurring event updates its row in place', async () => {
       oneOff('2026-02-10', '09')
       await sync(WINDOW)
@@ -2662,6 +2665,64 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       expect(starts()).toEqual(['2026-02-03', '2026-02-18'])
       expect(rows.find((r) => r[2].startsWith('2026-02-03'))[7]).toBe('note 0')
       expect(rows.find((r) => r[2].startsWith('2026-02-18'))[7]).toBeFalsy()
+    })
+
+    test('a row outside the sync window is not paired with a new occurrence', async () => {
+      // Two years back: code.gs widens recent windows by a year
+      addOccurrence('2024-01-10')
+      await sync(['2024-01-01', '2024-01-31'])
+      sheet.__getRows()[0][7] = 'old note'
+      addOccurrence('2026-02-10')
+      await sync(WINDOW)
+      expect(starts()).toEqual(['2024-01-10', '2026-02-10'])
+      expect(noteOn('2024-01-10')).toBe('old note')
+      expect(noteOn('2026-02-10')).toBeFalsy()
+    })
+
+    test('one removed row is not paired when two occurrences are added', async () => {
+      addOccurrence('2026-02-10')
+      await sync(WINDOW)
+      sheet.__getRows()[0][7] = 'my note'
+      calendar.__reset()
+      addOccurrence('2026-02-11')
+      addOccurrence('2026-02-18')
+      await sync(WINDOW)
+      expect(starts()).toEqual(['2026-02-11', '2026-02-18'])
+      expect(noteOn('2026-02-11')).toBeFalsy()
+      expect(noteOn('2026-02-18')).toBeFalsy()
+    })
+
+    describe('a series made non-recurring', () => {
+      const syncSeries = async (days) => {
+        days.forEach((d) => addOccurrence(d, { id: 'once' }))
+        await sync(WINDOW)
+        days.forEach((d, i) => (sheet.__getRows()[i][7] = `note ${d}`))
+        calendar.__reset()
+      }
+
+      test('carries over no note when it also moved and several rows could match', async () => {
+        await syncSeries(['2026-02-03', '2026-02-10', '2026-02-17'])
+        oneOff('2026-02-18', '10')
+        await sync(WINDOW)
+        expect(starts()).toEqual(['2026-02-18'])
+        expect(noteOn('2026-02-18')).toBeFalsy()
+      })
+
+      test('keeps the note of the row with the same start', async () => {
+        await syncSeries(['2026-02-03', '2026-02-10', '2026-02-17'])
+        oneOff('2026-02-17', '10')
+        await sync(WINDOW)
+        expect(starts()).toEqual(['2026-02-17'])
+        expect(noteOn('2026-02-17')).toBe('note 2026-02-17')
+      })
+
+      test('keeps the note when it also moved and only one row could match', async () => {
+        await syncSeries(['2026-02-17'])
+        oneOff('2026-02-18', '10')
+        await sync(WINDOW)
+        expect(starts()).toEqual(['2026-02-18'])
+        expect(noteOn('2026-02-18')).toBe('note 2026-02-17')
+      })
     })
 
     test('two occurrences that move past each other do not swap notes', async () => {
