@@ -272,6 +272,81 @@ describe('hasComment', () => {
 
 describe('parseConfigSource', () => {
   test.each([
+    ['a legacy octal escape', "var SYNC_CONFIGS = [{ sheetName: '\\141' }]"],
+    [
+      'an octal escape with a leading zero',
+      "var SYNC_CONFIGS = [{ sheetName: '\\012' }]",
+    ],
+    [
+      'a regex hiding a double quote',
+      `var x = /"/; var SYNC_CONFIGS = [{ sheetName: 'a' }]; SYNC_CONFIGS = []; "`,
+    ],
+    [
+      'a regex hiding a single quote',
+      `var x = /'/; var SYNC_CONFIGS = [{ sheetName: 'a' }]; SYNC_CONFIGS = []; '`,
+    ],
+    [
+      'a settings array in a condition',
+      "if (false) { var SYNC_CONFIGS = [{ sheetName: 'a' }] }",
+    ],
+    [
+      'a legacy assignment after an unbraced if',
+      "if (x)\nvar SPREADSHEET_ID = 'a'",
+    ],
+    [
+      'a legacy assignment after an unbraced if, no var',
+      "if (x)\nSPREADSHEET_ID = 'a'",
+    ],
+    ['a legacy assignment after else', "else\nvar SPREADSHEET_ID = 'a'"],
+    [
+      'a legacy assignment in an if block',
+      "if (x) {\n  SPREADSHEET_ID = 'a'\n}",
+    ],
+  ])('refuses %s', (_, source) => {
+    expect(parseConfigSource(SHEETS, source)).toBeNull()
+  })
+
+  test('refuses a briefing array and a getProcessConfig that are not top level', () => {
+    expect(
+      parseConfigSource(
+        BRIEFING,
+        "if (false) { var BRIEFING_CONFIGS = [{ recipient: 'a' }] }"
+      )
+    ).toBeNull()
+    expect(
+      parseConfigSource(
+        GMAIL,
+        'if (x) function getProcessConfig() { return [] }'
+      )
+    ).toBeNull()
+  })
+
+  test('still loads a lone \\0, URLs in strings and ordinary comments', () => {
+    const source =
+      "// see http://x.test/a\nvar SYNC_CONFIGS = [{ sheetName: 'a\\0b', calendarId: 'http://x.test/a' }] /* c */\n"
+    const { entries } = parseConfigSource(SHEETS, source)
+    expect(entries).toEqual([
+      { sheetName: 'a\0b', calendarId: 'http://x.test/a' },
+    ])
+  })
+
+  test('findConfigFile treats a Config file hiding its declaration behind a regex as the settings file', () => {
+    const hidden = {
+      name: 'Config',
+      type: 'SERVER_JS',
+      source: `var x = /"/; var SYNC_CONFIGS = []; "`,
+    }
+    const other = { name: 'helper', type: 'SERVER_JS', source: 'var y = 1' }
+    expect(findConfigFile([other, hidden], SHEETS)).toBe(hidden)
+    const code = {
+      name: 'code',
+      type: 'SERVER_JS',
+      source: 'SYNC_CONFIGS; a / b',
+    }
+    expect(findConfigFile([code], SHEETS)).toBeUndefined()
+  })
+
+  test.each([
     [BRIEFING, 1],
     [GMAIL, 0],
     [SHEETS, 0],

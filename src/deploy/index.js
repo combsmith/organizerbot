@@ -625,6 +625,15 @@ function findConfigFile(files, catalogId) {
   // The main declaration wins over the legacy variables in any file.
   const find = (re) =>
     scripts.find((f) => isNamed(f) && re.test(maskNonCode(f.source || '')))
+  // A `config` file whose declaration is hidden by a regular expression is
+  // still the settings file; reading it is refused rather than adding another.
+  const hidden = scripts.find(
+    (f) =>
+      /^config$/i.test(f.name) &&
+      (f.source || '').includes(declaration.name) &&
+      maskNonCode(f.source || '').includes('/')
+  )
+  if (hidden) return hidden
   return (
     find(main) ||
     (catalogId === 'calendar-to-sheets' ? find(legacy) : undefined)
@@ -672,8 +681,10 @@ function parseConfigLiteral(source, masked, start) {
     if (end < 0 || (quote === '`' && raw.includes('${'))) fail()
     pos = end + 1
     return raw.replace(
-      /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|(\r\n|[\s\S]))/g,
-      (_, point, unit, byte, char) => {
+      /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|([1-9]|0(?=\d))|(\r\n|[\s\S]))/g,
+      (_, point, unit, byte, octal, char) => {
+        // A legacy octal escape (`\141`) would be read wrongly, so refuse it.
+        if (octal) fail()
         const code = point || unit || byte
         if (code) return String.fromCodePoint(Number.parseInt(code, 16))
         if (/[\r\n]/.test(char)) return ''
@@ -747,7 +758,7 @@ function isTopLevelAssignment(masked, index) {
   // A new line also ends a statement, unless a condition or `else` is open.
   return (
     /\n\s*((var|let|const)\s+)?$/.test(before) &&
-    !/(\)|\belse|\bdo)\s*$/.test(before)
+    !/(\)|\belse|\bdo)\s*$/.test(before.replace(/\b(var|let|const)\s+$/, ''))
   )
 }
 
@@ -764,6 +775,9 @@ function isTopLevelAssignment(masked, index) {
 function parseConfigSource(catalogId, source) {
   const declaration = CONFIG_DECLARATIONS[catalogId]
   const masked = maskNonCode(source)
+  // A regular expression such as /"/ can hide later code from the masking, so
+  // any `/` left outside strings and comments is refused.
+  if (masked.includes('/')) return null
   const uses = masked.match(new RegExp(`\\b${declaration.name}\\b`, 'g')) || []
   let entries = []
   let span = null
@@ -773,6 +787,8 @@ function parseConfigSource(catalogId, source) {
       const match = declaration.pattern.exec(masked)
       // A second mention could change the array after it is declared.
       if (!match || uses.length > 1) return null
+      // Only a declaration that always runs is the effective setting.
+      if (!isTopLevelAssignment(masked, match.index)) return null
       const start = match.index + match[0].length
       const { value, end } = parseConfigLiteral(source, masked, start)
       const isEntryList =
