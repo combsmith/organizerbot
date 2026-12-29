@@ -331,6 +331,10 @@ b',
     ],
     ['an unbraced conditional legacy assignment', "if (x) SHEET_NAME = 'Tab'"],
     ['a repeated legacy assignment', "var SHEET_NAME = 'a'; SHEET_NAME = 'b'"],
+    [
+      'a compound legacy update',
+      "var SPREADSHEET_ID = 'sheet-'; SPREADSHEET_ID += '123';",
+    ],
   ])('refuses %s', (_, source) => {
     expect(parseConfigSource(SHEETS, source)).toBeNull()
   })

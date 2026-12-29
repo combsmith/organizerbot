@@ -792,6 +792,9 @@ function parseConfigSource(catalogId, source) {
         SHEET_NAME: 'sheetName',
         CALENDAR_ID: 'calendarId',
       }
+      const legacyUses =
+        masked.match(/\b(SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\b/g) || []
+      let legacyWrites = 0
       for (const match of masked.matchAll(
         /\b(SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\s*=\s*/g
       )) {
@@ -803,8 +806,10 @@ function parseConfigSource(catalogId, source) {
         const { value, end } = parseConfigLiteral(source, masked, start)
         // Only a new statement may follow, so `'a' + 'b'` is refused.
         if (!/^\s*($|[;,}\w$])/.test(masked.slice(end))) return null
+        legacyWrites++
         legacyEntry = { ...legacyEntry, [key]: value }
       }
+      if (legacyUses.length !== legacyWrites) return null
     }
   } catch {
     return null
