@@ -41,7 +41,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Label Management:**
 
-- Applies the "Archived" label and then removes the trigger label after processing, so a failed label step never leaves a thread in neither label. One exception: if the archive label does not exist and cannot be created, the trigger label is still removed and the thread ends up in neither label.
+- Applies the "Archived" label and then removes the trigger label after processing, so a failed label step never leaves a thread in neither label. If the archive label does not exist and cannot be created, that configuration is skipped for the run before anything is written: the Doc, the folder and the labels stay as they are, the log names the label, and the next run tries again. Other configurations are still processed.
 
 > **Use a dedicated "save this" label.** After a thread is saved, the script removes the trigger label from it and adds the "archived" label (`processedLabel`). Do not use a label you want to keep on your mail as the `triggerLabel`.
 
@@ -58,6 +58,7 @@ sequenceDiagram
     participant Drive
 
     User->>Script: Trigger storeEmailsAndAttachments()
+    Script->>Gmail: Look up archive label, create it if missing<br/>(if that fails: skip this configuration until the next run)
     Script->>Gmail: Get threads with trigger label
     Gmail-->>Script: Return threads (unordered)
 
