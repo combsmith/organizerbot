@@ -68,6 +68,8 @@ async function openPage(page, { tool = null, files = null } = {}) {
     created: 0,
     /** Overrides the response to a content read: { status, body }. */
     contentResponse: null,
+    /** A promise that keeps every upload waiting until it resolves. */
+    holdPut: null,
   }
   const json = (route, body, status = 200) =>
     route.fulfill({
@@ -110,7 +112,7 @@ async function openPage(page, { tool = null, files = null } = {}) {
       body: fs.readFileSync(path.join(REPO_ROOT, 'src', id, name), 'utf8'),
     })
   })
-  await page.route('https://script.googleapis.com/**', (route) => {
+  await page.route('https://script.googleapis.com/**', async (route) => {
     const method = route.request().method()
     if (method === 'POST') {
       state.created++
@@ -122,6 +124,7 @@ async function openPage(page, { tool = null, files = null } = {}) {
     }
     if (method === 'PUT') {
       state.puts++
+      if (state.holdPut) await state.holdPut
       state.files = JSON.parse(route.request().postData()).files
       return json(route, { files: state.files })
     }
@@ -286,6 +289,42 @@ test.describe('redeploy', () => {
     expect(sourceOf(state, 'code')).not.toContain('@version 0.0.1')
     expect(sourceOf(state, 'setup')).toContain(TOOLS.gmail.triggerFn)
   })
+
+  test('keeps settings in Config.gs and adds no second config', async ({
+    page,
+  }) => {
+    const before = deployedFiles(TOOLS.gmail, '', custom).map((f) =>
+      f.name === 'config' ? { ...f, name: 'Config', source: GMAIL_CONFIG } : f
+    )
+    const state = await openPage(page, { tool: TOOLS.gmail, files: before })
+    await deploy(page, TOOLS.gmail)
+    await page.waitForSelector('.status-ok')
+    expect(state.files.map((f) => f.name)).toEqual(before.map((f) => f.name))
+    expect(state.files.find((f) => f.name === 'Config')).toEqual(
+      before.find((f) => f.name === 'Config')
+    )
+  })
+
+  for (const [name, files] of Object.entries({
+    'an empty list': [],
+    'a list without a manifest': [
+      { name: 'code', type: 'SERVER_JS', source: '// code' },
+    ],
+  })) {
+    test(`uploads nothing when the project returns ${name}`, async ({
+      page,
+    }) => {
+      const before = deployedFiles(TOOLS.gmail, GMAIL_CONFIG)
+      const state = await openPage(page, { tool: TOOLS.gmail, files: before })
+      state.contentResponse = { status: 200, body: { files } }
+      await deploy(page, TOOLS.gmail)
+      await expect(page.locator('.status-error')).toContainText(
+        'nothing was uploaded'
+      )
+      expect(state.puts).toBe(0)
+      expect(state.files).toEqual(before)
+    })
+  }
 
   for (const [name, contentResponse] of Object.entries({
     'is refused': { status: 500, body: { error: { message: 'Backend' } } },
@@ -487,5 +526,147 @@ test.describe('Configure', () => {
     await field(form, 'spreadsheetId').fill('sheet-9')
     await save(form)
     expect(sourceOf(state, 'config')).toContain('spreadsheetId: "sheet-9"')
+  })
+
+  test('a config in Config.gs is edited in place, with no second config', async ({
+    page,
+  }) => {
+    const before = deployedFiles(TOOLS.gmail, '').map((f) =>
+      f.name === 'config' ? { ...f, name: 'Config', source: GMAIL_CONFIG } : f
+    )
+    const state = await openPage(page, { tool: TOOLS.gmail, files: before })
+    const form = await openForm(page)
+    await expect(field(form, 'docId')).toHaveValue('doc-1')
+    await field(form, 'docId').fill('doc-2')
+    await save(form)
+    expect(state.files.map((f) => f.name)).toEqual(before.map((f) => f.name))
+    expect(sourceOf(state, 'Config')).toContain('doc-2')
+  })
+
+  test('refuses to save when the settings list has comments', async ({
+    page,
+  }) => {
+    const config = `var SYNC_CONFIGS = [
+  { spreadsheetId: 'a', sheetName: 'S1' }, // main
+  // { spreadsheetId: 'old-doc-id', sheetName: 'Old' },
+]
+`
+    const files = deployedFiles(TOOLS.sheets, config)
+    const state = await openPage(page, { tool: TOOLS.sheets, files })
+    const form = await openForm(page)
+    await field(form, 'sheetName').fill('Other')
+    await form.locator('.btn-primary').click()
+    await expect(page.locator('.status-error')).toContainText(
+      'Apps Script editor'
+    )
+    await expect(page.locator('.status-error')).toContainText('comments')
+    expect(state.puts).toBe(0)
+    expect(state.files).toEqual(files)
+  })
+
+  test('Gmail: saving keeps custom script and HTML files unchanged', async ({
+    page,
+  }) => {
+    const custom = [
+      { name: 'wrapper', type: 'SERVER_JS', source: 'function mine() {}' },
+      { name: 'page', type: 'HTML', source: '<p>mine</p>' },
+    ]
+    const before = deployedFiles(TOOLS.gmail, GMAIL_CONFIG, custom)
+    const state = await openPage(page, { tool: TOOLS.gmail, files: before })
+    const form = await openForm(page)
+    await field(form, 'docId').fill('doc-2')
+    await save(form)
+    expect(state.puts).toBe(1)
+    expect(state.files.map((f) => f.name)).toEqual(before.map((f) => f.name))
+    for (const name of ['appsscript', 'code', 'setup', 'wrapper', 'page']) {
+      expect(state.files.find((f) => f.name === name)).toEqual(
+        before.find((f) => f.name === name)
+      )
+    }
+  })
+
+  test('a subject with a newline survives a save that edits another field', async ({
+    page,
+  }) => {
+    const config = BRIEFING_CONFIG.replace("'My digest'", "'My\\ndigest'")
+    const state = await openPage(page, {
+      tool: TOOLS.briefing,
+      files: deployedFiles(TOOLS.briefing, config),
+    })
+    const form = await openForm(page)
+    await save(form)
+    expect(state.puts).toBe(0)
+
+    await expect(form.locator('.btn-primary')).toBeEnabled()
+    await field(form, 'email').fill('new@example.com')
+    await save(form)
+    expect(state.puts).toBe(1)
+    expect(sourceOf(state, 'config')).toContain('emailSubject: "My\\ndigest"')
+    expect(sourceOf(state, 'config')).toContain('new@example.com')
+  })
+
+  test('the calendar list says that changing a box covers all calendars', async ({
+    page,
+  }) => {
+    await openPage(page, {
+      tool: TOOLS.briefing,
+      files: deployedFiles(TOOLS.briefing, BRIEFING_CONFIG),
+    })
+    const form = await openForm(page)
+    await expect(form).toContainText('covers all calendars except')
+    await expect(form).toContainText('does not show')
+    await expect(form).toContainText('add later')
+  })
+})
+
+test.describe('uploads do not overlap', () => {
+  const openHeld = async (page) => {
+    const state = await openPage(page, {
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
+    })
+    const form = await openForm(page)
+    await expect(field(form, 'sheetName')).toHaveValue('Events')
+    let release
+    state.holdPut = new Promise((resolve) => (release = resolve))
+    return { state, form, release }
+  }
+
+  test('Save and Update are refused during a deploy', async ({ page }) => {
+    const { state, form, release } = await openHeld(page)
+    await field(form, 'sheetName').fill('Mine')
+    await deploy(page, TOOLS.sheets)
+    await expect.poll(() => state.puts).toBe(1)
+
+    await form.locator('.btn-primary').click()
+    await expect(page.locator('.status-error')).toContainText(
+      'Another upload is running'
+    )
+    await page.evaluate((id) => updateScript('project-1', id), TOOLS.sheets.id)
+    expect(state.puts).toBe(1)
+
+    release()
+    await page.waitForSelector('.status-ok')
+    expect(state.puts).toBe(1)
+    expect(sourceOf(state, 'config')).toBe(SHEETS_CONFIG)
+  })
+
+  test('Deploy is blocked during a save', async ({ page }) => {
+    const { state, form, release } = await openHeld(page)
+    await field(form, 'sheetName').fill('Mine')
+    await form.locator('.btn-primary').click()
+    await expect.poll(() => state.puts).toBe(1)
+
+    await page.locator(`#script-${TOOLS.sheets.id}`).check()
+    await expect(page.locator('#btn-deploy')).toBeDisabled()
+    await page.evaluate(() => handleDeploy())
+    await expect(page.locator('.status-error')).toContainText(
+      'save or update is running'
+    )
+    expect(state.puts).toBe(1)
+
+    release()
+    await expect(form.locator('.btn-primary')).toContainText('Saved')
+    expect(sourceOf(state, 'config')).toContain('sheetName: "Mine"')
   })
 })

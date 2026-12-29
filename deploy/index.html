@@ -739,6 +739,8 @@
        *   `code` and `config` template sources.
        * @param {string} params.setupSource - Source for setup.gs.
        * @param {string} params.timeZone - Time zone for a new project.
+       * @param {string} [params.catalogId] - Catalog id of the script. Lets the
+       *   deploy recognise settings kept in a file that is not named `config`.
        * @returns {Array<{name: string, type: string, source: string}>}
        */
       function buildDeployFiles({
@@ -746,6 +748,7 @@
         sourceFiles,
         setupSource,
         timeZone,
+        catalogId,
       }) {
         const latest = [
           { name: 'appsscript', type: 'JSON', source: buildManifest(timeZone) },
@@ -768,8 +771,12 @@
             replacement && (file.name === 'setup' || file.name === 'code')
           return isReplaced ? { ...file, source: replacement.source } : file
         })
+        // Settings kept in another file (say `Config`) must not get a blank twin.
+        const hasConfig = Boolean(findConfigFile(existing, catalogId))
         const missing = latest.filter(
-          (f) => !existing.some((e) => isSameFile(e, f))
+          (f) =>
+            !existing.some((e) => isSameFile(e, f)) &&
+            !(hasConfig && f.name === 'config')
         )
         return [...kept, ...missing]
       }
@@ -847,6 +854,47 @@
             match[0] === '/'
               ? blank(match)
               : match[0] + blank(match.slice(1, -1)) + match[0]
+        )
+      }
+
+      /**
+       * Whether the source contains a comment.
+       *
+       * @param {string} text - JavaScript source.
+       * @returns {boolean}
+       */
+      function hasComment(text) {
+        const matches = text.matchAll(
+          /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g
+        )
+        return Array.from(matches).some((match) => match[0][0] === '/')
+      }
+
+      /**
+       * Finds the file that holds a script's settings. That is `config`, or when
+       * there is none, another script file (not code or setup) that declares the
+       * script's settings, such as a manually created `Config.gs`.
+       *
+       * @param {Array<{name: string, type: string, source?: string}>} files
+       * @param {string} [catalogId] - Catalog id of the script.
+       * @returns {object|undefined} The file, or undefined when there is none.
+       */
+      function findConfigFile(files, catalogId) {
+        const scripts = files.filter((f) => f.type === 'SERVER_JS')
+        const named = scripts.find((f) => f.name === 'config')
+        const declaration = CONFIG_DECLARATIONS[catalogId]
+        if (named || !declaration) return named
+        const declares = new RegExp(
+          `\\bfunction\\s+${declaration.name}\\b|\\b${declaration.name}\\s*=` +
+            (catalogId === 'calendar-to-sheets'
+              ? '|\\b(?:SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\\s*='
+              : '')
+        )
+        return scripts.find(
+          (f) =>
+            f.name !== 'code' &&
+            f.name !== 'setup' &&
+            declares.test(maskNonCode(f.source || ''))
         )
       }
 
@@ -994,7 +1042,7 @@
             )) {
               const start = match.index + match[0].length
               const { value, end } = parseConfigLiteral(source, masked, start)
-              // Only a new statement may follow, so 'a' + 'b' is refused.
+              // Only a new statement may follow, so `'a' + 'b'` is refused.
               if (!/^\s*($|[;,}\w$])/.test(masked.slice(end))) return null
               legacyEntry = { ...legacyEntry, [legacyKeys[match[1]]]: value }
             }
@@ -1145,6 +1193,12 @@
           indent
         )
         if (span) {
+          // Rewriting the array would drop every comment inside it.
+          if (hasComment(source.slice(span.start, span.end))) {
+            throw new Error(
+              'config.gs has comments inside its settings list, and saving here would delete them, so it was not changed. Edit config.gs in the Apps Script editor instead.'
+            )
+          }
           return source.slice(0, span.start) + literal + source.slice(span.end)
         }
         const existing = source.trimEnd()
@@ -1330,6 +1384,8 @@
       // started under a previous session can discard their results.
       let authGeneration = 0
       let isDeploying = false
+      // True while Save or Update is uploading, so a deploy cannot overwrite it.
+      let projectWriteInFlight = false
       let userCalendars = [] // populated after sign-in
       let userEmail = '' // populated after sign-in
       let userGmailLabels = [] // populated after sign-in
@@ -1541,7 +1597,8 @@
         }
         const state = computeDeployButtonState({
           hasToken: googleSession.isSignedIn(),
-          isDeploying: isDeploying || linkExistingInFlight,
+          isDeploying:
+            isDeploying || linkExistingInFlight || projectWriteInFlight,
           checkedIds,
           deployedIds: deployedScripts.keys(),
           needsUpdateIds,
@@ -1958,9 +2015,7 @@
         }
         if (gen !== authGeneration) return
 
-        const configFile = files.find(
-          (f) => f.name === 'config' && f.type === 'SERVER_JS'
-        )
+        const configFile = findConfigFile(files, catalogId)
         const config = parseConfigSource(catalogId, configFile?.source || '')
         if (!config) {
           delete container.dataset.rendered
@@ -1985,7 +2040,8 @@
         const [entry] = entries
         const values = configToFormValues(catalogId, entry)
         // Placeholder shipped in the config.gs template.
-        if (values.email === 'you@example.com') values.email = userEmail
+        const hasPlaceholder = values.email === 'you@example.com'
+        if (hasPlaceholder) values.email = userEmail
         for (const el of container.querySelectorAll('.cfg-field')) {
           const value = values[el.dataset.key]
           const isMissingOption =
@@ -1999,6 +2055,10 @@
             el.add(new Option(label, value))
           }
           el.value = value
+          // What the form holds now; only fields that differ are saved. The
+          // template placeholder is replaced above, so it counts as an edit.
+          el.dataset.initial =
+            hasPlaceholder && el.dataset.key === 'email' ? '' : el.value
         }
         for (const el of container.querySelectorAll('.cfg-calendar')) {
           el.checked = isCalendarIncluded(entry, {
@@ -2058,7 +2118,9 @@
             '<div style="max-height:200px;overflow-y:auto;border:1px solid #dadce0;border-radius:4px;padding:8px 12px;">' +
             calendarListHtml +
             '</div>' +
-            '<div class="field-help">Uncheck calendars you want to exclude from the briefing.</div>' +
+            '<div class="field-help">Uncheck calendars you want to exclude from the briefing. ' +
+            'If you change any box, the briefing covers all calendars except the ones you uncheck, ' +
+            'including calendars this list does not show and calendars you add later.</div>' +
             '</div>' +
             '<div class="field-row">' +
             '<div class="field-group">' +
@@ -2295,6 +2357,15 @@
        */
       async function updateScript(scriptId, catalogId) {
         const btn = document.getElementById('btn-update-' + scriptId)
+        if (isDeploying || projectWriteInFlight) {
+          showStatus(
+            'error',
+            '⚠️ Another upload is running. Wait for it to finish, then update.'
+          )
+          return
+        }
+        projectWriteInFlight = true
+        setDeployEnabled()
         btn.disabled = true
         btn.textContent = 'Updating...'
         try {
@@ -2304,10 +2375,8 @@
           if (!latestCode) throw new Error('Could not fetch latest code.gs')
 
           // Get current project content (preserves user's config.gs)
-          const project = await apiFetch(
-            `${APPS_SCRIPT_API}/projects/${encodeURIComponent(scriptId)}/content`
-          )
-          const updatedFiles = project.files.map((f) => {
+          const projectFiles = await readProjectFiles(scriptId)
+          const updatedFiles = projectFiles.map((f) => {
             if (f.name === 'code') return { ...f, source: latestCode.source }
             return f
           })
@@ -2342,6 +2411,9 @@
           btn.textContent = 'Update'
           btn.disabled = false
           showStatus('error', `❌ Update failed: ${escapeHtml(err.message)}`)
+        } finally {
+          projectWriteInFlight = false
+          setDeployEnabled()
         }
       }
 
@@ -2424,15 +2496,25 @@
         if (!form) return
         const btn = form.querySelector('.btn-primary')
         if (!btn) return
+        if (isDeploying || projectWriteInFlight) {
+          showStatus(
+            'error',
+            '⚠️ Another upload is running. Wait for it to finish, then save.'
+          )
+          return
+        }
+        projectWriteInFlight = true
+        setDeployEnabled()
         btn.disabled = true
         btn.textContent = 'Saving...'
 
         try {
+          // Fields that still hold what the form showed on load are not sent,
+          // so a value the input could not show (a newline) is left alone.
           const values = Object.fromEntries(
-            Array.from(form.querySelectorAll('.cfg-field')).map((el) => [
-              el.dataset.key,
-              el.value,
-            ])
+            Array.from(form.querySelectorAll('.cfg-field'))
+              .filter((el) => el.value !== el.dataset.initial)
+              .map((el) => [el.dataset.key, el.value])
           )
           const calendars = Array.from(
             form.querySelectorAll('.cfg-calendar')
@@ -2445,9 +2527,7 @@
           // Fetch current project content
           const files = await readProjectFiles(scriptId)
           if (gen !== authGeneration) return
-          const configFile = files.find(
-            (f) => f.name === 'config' && f.type === 'SERVER_JS'
-          )
+          const configFile = findConfigFile(files, catalogId)
           const currentSource = configFile?.source || ''
           const current = parseConfigSource(catalogId, currentSource)
           if (
@@ -2513,6 +2593,9 @@
               `<summary style="cursor:pointer;color:#888;">Error detail</summary>` +
               `<div class="error-detail">${escapeHtml(String(detail))}</div></details>`
           )
+        } finally {
+          projectWriteInFlight = false
+          setDeployEnabled()
         }
       }
 
@@ -3169,6 +3252,12 @@
         if (!Array.isArray(content?.files)) {
           throw new Error('The Apps Script project returned no file list')
         }
+        // Every real project has a manifest; a list without one was cut short.
+        if (!content.files.some((f) => f.name === 'appsscript')) {
+          throw new Error(
+            'The Apps Script project returned an incomplete file list'
+          )
+        }
         return content.files
       }
 
@@ -3322,6 +3411,7 @@
               sourceFiles: files,
               setupSource,
               timeZone: BROWSER_TIME_ZONE,
+              catalogId,
             }),
           }),
         })
@@ -3442,6 +3532,13 @@
           showStatus(
             'error',
             '⚠️ A project link is being verified. Wait for it to finish, then deploy.'
+          )
+          return
+        }
+        if (projectWriteInFlight) {
+          showStatus(
+            'error',
+            '⚠️ A save or update is running. Wait for it to finish, then deploy.'
           )
           return
         }

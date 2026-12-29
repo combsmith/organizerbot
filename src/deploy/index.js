@@ -477,6 +477,8 @@ function getManifestTimeZone(files) {
  *   `code` and `config` template sources.
  * @param {string} params.setupSource - Source for setup.gs.
  * @param {string} params.timeZone - Time zone for a new project.
+ * @param {string} [params.catalogId] - Catalog id of the script. Lets the
+ *   deploy recognise settings kept in a file that is not named `config`.
  * @returns {Array<{name: string, type: string, source: string}>}
  */
 function buildDeployFiles({
@@ -484,6 +486,7 @@ function buildDeployFiles({
   sourceFiles,
   setupSource,
   timeZone,
+  catalogId,
 }) {
   const latest = [
     { name: 'appsscript', type: 'JSON', source: buildManifest(timeZone) },
@@ -506,7 +509,13 @@ function buildDeployFiles({
       replacement && (file.name === 'setup' || file.name === 'code')
     return isReplaced ? { ...file, source: replacement.source } : file
   })
-  const missing = latest.filter((f) => !existing.some((e) => isSameFile(e, f)))
+  // Settings kept in another file (say `Config`) must not get a blank twin.
+  const hasConfig = Boolean(findConfigFile(existing, catalogId))
+  const missing = latest.filter(
+    (f) =>
+      !existing.some((e) => isSameFile(e, f)) &&
+      !(hasConfig && f.name === 'config')
+  )
   return [...kept, ...missing]
 }
 
@@ -574,6 +583,47 @@ function maskNonCode(source) {
       match[0] === '/'
         ? blank(match)
         : match[0] + blank(match.slice(1, -1)) + match[0]
+  )
+}
+
+/**
+ * Whether the source contains a comment.
+ *
+ * @param {string} text - JavaScript source.
+ * @returns {boolean}
+ */
+function hasComment(text) {
+  const matches = text.matchAll(
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g
+  )
+  return Array.from(matches).some((match) => match[0][0] === '/')
+}
+
+/**
+ * Finds the file that holds a script's settings. That is `config`, or when
+ * there is none, another script file (not code or setup) that declares the
+ * script's settings, such as a manually created `Config.gs`.
+ *
+ * @param {Array<{name: string, type: string, source?: string}>} files
+ * @param {string} [catalogId] - Catalog id of the script.
+ * @returns {object|undefined} The file, or undefined when there is none.
+ */
+function findConfigFile(files, catalogId) {
+  const scripts = files.filter((f) => f.type === 'SERVER_JS')
+  const named = scripts.find((f) => f.name === 'config')
+  const declaration = CONFIG_DECLARATIONS[catalogId]
+  if (named || !declaration) return named
+  const declares = new RegExp(
+    `\\bfunction\\s+${declaration.name}\\b|\\b${declaration.name}\\s*=` +
+      (catalogId === 'calendar-to-sheets'
+        ? '|\\b(?:SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\\s*='
+        : '')
+  )
+  return scripts.find(
+    (f) =>
+      f.name !== 'code' &&
+      f.name !== 'setup' &&
+      declares.test(maskNonCode(f.source || ''))
   )
 }
 
@@ -863,6 +913,12 @@ function applyFormToConfig(catalogId, source, values, calendars = []) {
   const { indent, declare } = CONFIG_DECLARATIONS[catalogId]
   const literal = formatConfigLiteral([entry, ...entries.slice(1)], indent)
   if (span) {
+    // Rewriting the array would drop every comment inside it.
+    if (hasComment(source.slice(span.start, span.end))) {
+      throw new Error(
+        'config.gs has comments inside its settings list, and saving here would delete them, so it was not changed. Edit config.gs in the Apps Script editor instead.'
+      )
+    }
     return source.slice(0, span.start) + literal + source.slice(span.end)
   }
   const existing = source.trimEnd()
@@ -890,6 +946,8 @@ module.exports = {
   buildManifest,
   getManifestTimeZone,
   buildDeployFiles,
+  findConfigFile,
+  hasComment,
   parseConfigSource,
   isCalendarIncluded,
   configToFormValues,

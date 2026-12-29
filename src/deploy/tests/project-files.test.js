@@ -9,6 +9,8 @@ const {
   buildManifest,
   getManifestTimeZone,
   buildDeployFiles,
+  findConfigFile,
+  hasComment,
   parseConfigSource,
   isCalendarIncluded,
   configToFormValues,
@@ -144,6 +146,90 @@ describe('buildDeployFiles', () => {
       type: 'SERVER_JS',
       source: 'new code',
     })
+  })
+})
+
+describe('settings kept in a file not named config', () => {
+  const manifest = { name: 'appsscript', type: 'JSON', source: '{}' }
+  const settings = (name) => ({
+    name,
+    type: 'SERVER_JS',
+    source: "var SYNC_CONFIGS = [{ spreadsheetId: 'mine' }]\n",
+  })
+  const redeploy = (existingFiles, catalogId = SHEETS) =>
+    buildDeployFiles({
+      existingFiles,
+      sourceFiles: [
+        { name: 'code', source: 'new code' },
+        { name: 'config', source: 'template' },
+      ],
+      setupSource: 'new setup',
+      timeZone: 'UTC',
+      catalogId,
+    })
+
+  test('findConfigFile prefers config, then a file declaring the settings', () => {
+    const config = { name: 'config', type: 'SERVER_JS', source: '' }
+    const other = settings('Config')
+    expect(findConfigFile([manifest, other, config], SHEETS)).toBe(config)
+    expect(findConfigFile([manifest, other], SHEETS)).toBe(other)
+    expect(findConfigFile([manifest, { ...config, type: 'HTML' }])).toBe(
+      undefined
+    )
+  })
+
+  test.each([
+    [BRIEFING, 'var BRIEFING_CONFIGS = []'],
+    [GMAIL, 'function getProcessConfig() { return [] }'],
+    [SHEETS, 'var SYNC_CONFIGS = []'],
+    [SHEETS, "var SPREADSHEET_ID = 'x'"],
+  ])('findConfigFile recognises the %s declaration', (id, source) => {
+    const file = { name: 'Mine', type: 'SERVER_JS', source }
+    expect(findConfigFile([manifest, file], id)).toBe(file)
+  })
+
+  test('findConfigFile ignores code, setup, comments and unrelated files', () => {
+    const files = [
+      manifest,
+      { name: 'code', type: 'SERVER_JS', source: 'var SYNC_CONFIGS = []' },
+      { name: 'setup', type: 'SERVER_JS', source: 'var SYNC_CONFIGS = []' },
+      { name: 'notes', type: 'SERVER_JS', source: '// var SYNC_CONFIGS = []' },
+      { name: 'empty', type: 'SERVER_JS' },
+      { name: 'page', type: 'HTML', source: 'var SYNC_CONFIGS = []' },
+    ]
+    expect(findConfigFile(files, SHEETS)).toBeUndefined()
+    expect(findConfigFile(files, 'unknown-script')).toBeUndefined()
+  })
+
+  test('redeploy does not add the config template next to Config.gs', () => {
+    const files = redeploy([manifest, settings('Config')])
+    expect(files.map((f) => f.name)).toEqual([
+      'appsscript',
+      'Config',
+      'setup',
+      'code',
+    ])
+    expect(files[1]).toEqual(settings('Config'))
+  })
+
+  test('redeploy still adds the template when no file has the settings', () => {
+    const other = {
+      name: 'Other',
+      type: 'SERVER_JS',
+      source: 'function a() {}',
+    }
+    expect(redeploy([manifest, other]).map((f) => f.name)).toContain('config')
+  })
+})
+
+describe('hasComment', () => {
+  test.each([
+    ['// note', true],
+    ['[1, /* note */ 2]', true],
+    ['[\'// not a comment\', "/* nor this */", `//`]', false],
+    ['[1, 2]', false],
+  ])('%s', (text, expected) => {
+    expect(hasComment(text)).toBe(expected)
   })
 })
 
@@ -406,6 +492,43 @@ function helper() {}
       { 'odd-key': [[1], { a: null }], b: undefined, spreadsheetId: 's' },
     ])
   })
+
+  test('refuses to rewrite an array that holds comments', () => {
+    const source = `var SYNC_CONFIGS = [
+  { spreadsheetId: 'a', sheetName: 'S1' }, // main
+  // { spreadsheetId: 'old-doc-id', sheetName: 'Old' },
+  { spreadsheetId: 'b', sheetName: 'S2' },
+]
+`
+    expect(() =>
+      applyFormToConfig(SHEETS, source, { spreadsheetId: 'z' })
+    ).toThrow(/comments.*Apps Script editor/)
+    // Nothing to save, so the comments are never at risk.
+    expect(applyFormToConfig(SHEETS, source, {})).toBe(source)
+  })
+
+  test('comments outside the array do not block an edit', () => {
+    const source =
+      '/* mine */\nvar SYNC_CONFIGS = [{ spreadsheetId: "a" }]\n// end\n'
+    const result = applyFormToConfig(SHEETS, source, { spreadsheetId: 'z' })
+    expect(result).toContain('/* mine */')
+    expect(result).toContain('// end')
+    expect(evaluate(SHEETS, result)[0].spreadsheetId).toBe('z')
+  })
+
+  test.each([
+    [BRIEFING, 'calendar-to-briefing-doc', { email: 'x@example.com' }],
+    [GMAIL, 'gmail-to-drive-by-labels', { docId: 'doc' }],
+    [SHEETS, 'calendar-to-sheets', { spreadsheetId: 'sheet' }],
+  ])(
+    'a config made from our own %s template can be configured',
+    (id, dir, values) => {
+      const template = readRepoFile('src', dir, 'config.gs')
+      const result = applyFormToConfig(id, template, values)
+      expect(result).not.toBe(template)
+      expect(evaluate(id, result)).toHaveLength(1)
+    }
+  )
 
   test('refuses to touch a config it cannot read', () => {
     expect(() =>

@@ -357,6 +357,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -411,6 +412,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -541,6 +543,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -637,6 +640,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -683,6 +687,7 @@ test.describe('deploy index.html', () => {
         contentType: 'application/json',
         body: JSON.stringify({
           files: [
+            { name: 'appsscript', type: 'JSON', source: '{}' },
             {
               name: 'code',
               type: 'SERVER_JS',
@@ -718,6 +723,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -1013,7 +1019,10 @@ test.describe('deploy index.html', () => {
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            files: [{ name: 'config', type: 'SERVER_JS', source: '// config' }],
+            files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
+              { name: 'config', type: 'SERVER_JS', source: '// config' },
+            ],
           }),
         })
       } else if (method === 'PUT' && url.includes('/content')) {
@@ -1070,7 +1079,10 @@ test.describe('deploy index.html', () => {
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            files: [{ name: 'config', type: 'SERVER_JS', source: '// config' }],
+            files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
+              { name: 'config', type: 'SERVER_JS', source: '// config' },
+            ],
           }),
         })
       } else if (method === 'PUT' && url.includes('/content')) {
@@ -1348,6 +1360,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -2147,6 +2160,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -2516,6 +2530,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -2650,6 +2665,7 @@ test.describe('deploy index.html', () => {
             contentType: 'application/json',
             body: JSON.stringify({
               files: [
+                { name: 'appsscript', type: 'JSON', source: '{}' },
                 {
                   name: 'code',
                   type: 'SERVER_JS',
@@ -2664,6 +2680,7 @@ test.describe('deploy index.html', () => {
             contentType: 'application/json',
             body: JSON.stringify({
               files: [
+                { name: 'appsscript', type: 'JSON', source: '{}' },
                 {
                   name: 'code',
                   type: 'SERVER_JS',
@@ -2773,6 +2790,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -2836,6 +2854,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -2850,6 +2869,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -2921,6 +2941,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3007,6 +3028,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3528,6 +3550,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3611,6 +3634,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3645,6 +3669,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3762,6 +3787,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3836,6 +3862,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'config',
                 type: 'SERVER_JS',
@@ -3960,6 +3987,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -3980,6 +4008,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -4073,6 +4102,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -4170,6 +4200,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -4185,6 +4216,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
@@ -4199,6 +4231,7 @@ test.describe('deploy index.html', () => {
           contentType: 'application/json',
           body: JSON.stringify({
             files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
               {
                 name: 'code',
                 type: 'SERVER_JS',
