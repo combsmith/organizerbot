@@ -80,6 +80,14 @@ var THREAD_MARKER_PREFIX = '------------------------------[THREAD:'
 var THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\]\r\n]+\]$/
 
 /**
+ * Indents any line of mail text that is exactly a thread marker, so it can
+ * never be mistaken for a real marker in the Doc.
+ */
+function indentMarkerLines(text) {
+  return text.replace(/^(-{30}\[THREAD:[^\]\r\n]+\])$/gm, ' $1')
+}
+
+/**
  * Remove existing thread content from the document by finding and deleting
  * all paragraphs between the thread's separator and the next separator (or start).
  *
@@ -265,6 +273,7 @@ function runRebuildDoc(config) {
 
       // Clear all content from the document body in a single operation
       body.setText('')
+      if (typeof doc.saveAndClose === 'function') doc.saveAndClose()
       console.log('[rebuildDoc] Document cleared')
 
       // Move to next phase
@@ -546,7 +555,7 @@ function processLabelGroup(config, runStartTime) {
       // thread before anything is saved or the Doc is touched.
       var messageTexts = messages.map(function (message) {
         var rawContent = message.getPlainBody()
-        var cleanContent = getCleanBody(rawContent)
+        var cleanContent = indentMarkerLines(getCleanBody(rawContent))
         console.log(
           '[processLabelGroup] Cleaned content length:',
           cleanContent.length,
@@ -823,6 +832,8 @@ function processLabelGroup(config, runStartTime) {
       Logger.log('Error processing thread: ' + (e && e.message))
     }
   })
+  // Save before the script lock is released, so a waiting run reads this copy.
+  if (typeof doc.saveAndClose === 'function') doc.saveAndClose()
   console.log('[processLabelGroup] Processed', totalMessages, 'total messages')
   console.log(
     '[processLabelGroup] Completed processing for:',

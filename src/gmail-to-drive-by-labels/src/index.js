@@ -220,12 +220,16 @@ function processSingleAttachment(
  * @param {Object} options - Optional settings (DocumentApp, Utilities, Logger, Session for GAS)
  * @returns {number} Number of paragraphs inserted
  */
+function indentMarkerLines(text) {
+  return text.replace(/^(-{30}\[THREAD:[^\]\r\n]+\])$/gm, ' $1')
+}
+
 function processMessageToDoc(message, body, folder, options = {}) {
   const { DocumentApp, Utilities, Logger } = options
 
   const subject = message.getSubject()
   const rawContent = message.getPlainBody()
-  const cleanContent = getCleanBody(rawContent)
+  const cleanContent = indentMarkerLines(getCleanBody(rawContent))
   const timestamp = message.getDate()
 
   if (Logger) {
@@ -629,7 +633,7 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       // thread before anything is saved or the Doc is touched.
       let messageTexts = messages.map(function (message) {
         let rawContent = message.getPlainBody()
-        let cleanContent = getCleanBody(rawContent)
+        let cleanContent = indentMarkerLines(getCleanBody(rawContent))
         console.log(
           '[processLabelGroup] Cleaned content length:',
           cleanContent.length,
@@ -901,6 +905,8 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       Logger.log('Error processing thread: ' + (e && e.message))
     }
   })
+  // Save before the script lock is released, so a waiting run reads this copy.
+  if (doc && typeof doc.saveAndClose === 'function') doc.saveAndClose()
   console.log('[processLabelGroup] Processed', totalMessages, 'total messages')
   console.log(
     '[processLabelGroup] Completed processing for:',
@@ -974,6 +980,7 @@ function clearRebuildDocument(
     const doc = DocumentApp.openById(config.docId)
     // Clear all content from the document body in a single operation
     doc.getBody().setText('')
+    if (typeof doc.saveAndClose === 'function') doc.saveAndClose()
     console.log('[rebuildDoc] Document cleared')
 
     // Move to next phase

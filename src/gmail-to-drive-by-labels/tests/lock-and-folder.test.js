@@ -291,4 +291,45 @@ describe('rollback of an insert that takes effect and then throws', () => {
       marker('x'),
     ])
   })
+
+  test('a body that is another thread marker is indented, so a failed insert leaves nothing', () => {
+    const doc = makeDoc(3)
+    const thread = makeThread()
+    const msg = thread.getMessages()[0]
+    msg.getPlainBody = () => marker('other')
+    const labels = makeLabels({ ...thread, getMessages: () => [msg] })
+    const context = loadCodeGs({
+      ...services(doc, labels),
+      getProcessConfig: () => [CONFIG],
+    })
+    context.storeEmailsAndAttachments()
+    expect(doc.texts()).toEqual([])
+  })
+
+  test('a re-labelled thread whose body is its own marker keeps every message', () => {
+    const doc = makeDoc(0)
+    const thread = makeThread()
+    const msg = thread.getMessages()[0]
+    msg.getPlainBody = () => marker('t1')
+    const labels = makeLabels({ ...thread, getMessages: () => [msg] })
+    const context = loadCodeGs({
+      ...services(doc, labels),
+      getProcessConfig: () => [CONFIG],
+    })
+    doc.body.insertParagraph(0, marker('t1'))
+    context.storeEmailsAndAttachments()
+    expect(doc.texts()).toContain(' ' + marker('t1'))
+    expect(doc.texts().filter((t) => t === marker('t1'))).toHaveLength(1)
+    expect(doc.texts()).toContain('Subject: Hello')
+  })
+
+  test('indentMarkerLines indents only whole marker lines', () => {
+    const context = loadCodeGs({})
+    expect(context.indentMarkerLines('a\n' + marker('x') + '\nb')).toBe(
+      'a\n ' + marker('x') + '\nb'
+    )
+    expect(context.indentMarkerLines('see ' + marker('x'))).toBe(
+      'see ' + marker('x')
+    )
+  })
 })

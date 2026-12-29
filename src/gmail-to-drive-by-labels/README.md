@@ -135,7 +135,7 @@ The script prevents duplicate thread content when new messages arrive on existin
 
 - Threads are sorted by last message date and processed oldest-first
 - Since each thread is prepended, the newest thread within each run ends up at the top (an older thread labelled later goes on top of earlier runs)
-- Each run processes up to `batchSize` successfully saved threads per configuration, starting with the oldest. A thread that fails keeps its trigger label, uses no slot and is retried next run; a run stops starting new threads near the 4 minute time limit. Unprocessed threads keep the trigger label for the next run. Threads that keep failing are retried first every run, so a run spends time on them and can start newer threads later than it otherwise would
+- Each run processes up to `batchSize` successfully saved and relabelled threads per configuration, starting with the oldest. A thread that fails keeps its trigger label, uses no slot and is retried next run; a run stops starting new threads near the 4 minute time limit. Unprocessed threads keep the trigger label for the next run. Threads that keep failing are retried first every run, so a run spends time on them and can start newer threads later than it otherwise would
 - Sorting happens before processing to ensure consistent order regardless of Gmail API's return order
 
 **Message Order** (within each thread):
