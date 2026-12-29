@@ -1,0 +1,460 @@
+// Behaviour of a run when something fails part-way and is retried, checked
+// against the deployed code.gs and the extracted src/index.js alike.
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const core = require('../src/index.js')
+const { getCleanBody, getFileHash } = require('../../gas-utils')
+const { createBlob } = require('../../../test-utils/mocks')
+
+const CODE_GS = path.resolve(__dirname, '../code.gs')
+const MINUTE = 60 * 1000
+const DAY = 24 * 60 * MINUTE
+const CONFIG = {
+  triggerLabel: 'trigger',
+  processedLabel: 'archived',
+  docId: 'doc',
+  folderId: 'folder',
+}
+
+function createLabel() {
+  let threads = []
+  const label = {
+    failAdd: false,
+    failRemove: false,
+    getThreads: (start = 0, max = 500) => threads.slice(start, start + max),
+    addToThread: (thread) => {
+      if (label.failAdd) throw new Error('label add failed')
+      if (!threads.includes(thread)) threads.push(thread)
+    },
+    removeFromThread: (thread) => {
+      if (label.failRemove) throw new Error('label remove failed')
+      threads = threads.filter((t) => t !== thread)
+    },
+    ids: () => threads.map((t) => t.getId()),
+  }
+  return label
+}
+
+function createDoc() {
+  let paragraphs = []
+  const doc = { failInsertAt: null, failRemoveAt: null, inserts: 0, removes: 0 }
+  const wrap = (text) => {
+    const para = {
+      text,
+      getText: () => para.text,
+      setText: (t) => {
+        para.text = t
+      },
+      setHeading: () => {},
+      setAttributes: () => {},
+      getType: () => 'PARAGRAPH',
+      asParagraph: () => para,
+      removeFromParent: () => {
+        doc.removes++
+        if (doc.failRemoveAt === doc.removes) throw new Error('remove failed')
+        paragraphs = paragraphs.filter((p) => p !== para)
+      },
+    }
+    return para
+  }
+  doc.body = {
+    insertParagraph: (index, text) => {
+      doc.inserts++
+      if (doc.failInsertAt === doc.inserts) throw new Error('insert failed')
+      const para = wrap(text)
+      paragraphs.splice(index, 0, para)
+      return para
+    },
+    removeChild: (para) => para.removeFromParent(),
+    getChild: (i) => paragraphs[i],
+    getNumChildren: () => paragraphs.length,
+    getParagraphs: () => paragraphs.slice(),
+    findText: (text) => paragraphs.find((p) => p.text.includes(text)) || null,
+  }
+  doc.texts = () => paragraphs.map((p) => p.text)
+  return doc
+}
+
+function createFolder() {
+  const files = []
+  const folder = {
+    files,
+    getFilesByName: (name) => iterator(files.filter((f) => f.name === name)),
+    getFiles: () => iterator(files.slice()),
+    createFile: (blob) => {
+      const bytes = Buffer.from(blob.getBytes())
+      const file = {
+        name: blob.getName(),
+        getName: () => file.name,
+        getSize: () => bytes.length,
+        getBlob: () => ({ getBytes: () => bytes }),
+      }
+      files.push(file)
+      return file
+    },
+    names: () => files.map((f) => f.name),
+  }
+  return folder
+}
+
+function iterator(items) {
+  let i = 0
+  return { hasNext: () => i < items.length, next: () => items[i++] }
+}
+
+function attachment(name, content) {
+  const blob = createBlob(Buffer.from(content), name)
+  return { getName: () => name, copyBlob: () => blob.copyBlob() }
+}
+
+/** Thread whose messages are listed in the given order (not sorted). */
+function createThread(id, day, messageSpecs) {
+  const thread = {
+    failRead: false,
+    getId: () => id,
+    getLastMessageDate: () => new Date(Date.UTC(2020, 0, 1) + day * DAY),
+    getMessages: () =>
+      messageSpecs.map((spec, i) => ({
+        getSubject: () => spec.subject,
+        getPlainBody: () => {
+          if (thread.failRead && i === spec.failIndex) {
+            throw new Error('cannot read message')
+          }
+          return spec.body || 'body of ' + spec.subject
+        },
+        getDate: () => new Date(Date.UTC(2020, 0, 1) + (day + spec.hour) * DAY),
+        getAttachments: () => spec.attachments || [],
+      })),
+  }
+  return thread
+}
+
+function createWorld(configs = [CONFIG]) {
+  const clock = { now: Date.UTC(2021, 0, 1) }
+  const world = { clock, groups: {} }
+  configs.forEach((config) => {
+    world.groups[config.triggerLabel] = {
+      trigger: createLabel(),
+      archived: createLabel(),
+      doc: createDoc(),
+      folder: createFolder(),
+    }
+  })
+  const find = (name) => {
+    for (const [key, group] of Object.entries(world.groups)) {
+      if (key === name) return group.trigger
+      if (configs.find((c) => c.triggerLabel === key).processedLabel === name)
+        return group.archived
+    }
+    return null
+  }
+  class FakeDate extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [clock.now]))
+    }
+  }
+  world.globals = {
+    Date: FakeDate,
+    console: { log: () => {}, error: () => {} },
+    Logger: { log: () => {} },
+    Utilities: {
+      ...global.Utilities,
+      formatDate: () => '_120000',
+    },
+    Session: global.Session,
+    GmailApp: { getUserLabelByName: find },
+    DocumentApp: {
+      ElementType: { PARAGRAPH: 'PARAGRAPH' },
+      ParagraphHeading: { HEADING_3: 'HEADING_3' },
+      openById: (id) => ({
+        getBody: () =>
+          Object.values(world.groups).find((g) => g.docId === id)?.doc.body ||
+          world.groups[configs.find((c) => c.docId === id).triggerLabel].doc
+            .body,
+      }),
+    },
+    DriveApp: {
+      getFolderById: (id) =>
+        world.groups[configs.find((c) => c.folderId === id).triggerLabel]
+          .folder,
+    },
+  }
+  world.configs = configs
+  return world
+}
+
+function runCodeGs(world) {
+  const context = vm.createContext({
+    ...world.globals,
+    getProcessConfig: () => world.configs,
+  })
+  vm.runInContext(fs.readFileSync(CODE_GS, 'utf8'), context, {
+    filename: CODE_GS,
+  })
+  context.storeEmailsAndAttachments()
+}
+
+function runIndexJs(world) {
+  const RealDate = global.Date
+  global.Date = world.globals.Date
+  try {
+    core.storeEmailsAndAttachments(world.configs, (config, start) =>
+      core.processLabelGroup(
+        config,
+        world.globals,
+        {
+          getCleanBody,
+          getFileHash,
+          removeExistingThreadFromDoc: core.removeExistingThread,
+        },
+        start
+      )
+    )
+  } finally {
+    global.Date = RealDate
+  }
+}
+
+beforeEach(() => {
+  jest.spyOn(console, 'log').mockImplementation(() => {})
+  jest.spyOn(console, 'error').mockImplementation(() => {})
+})
+afterEach(() => jest.restoreAllMocks())
+
+const marker = (id) => `------------------------------[THREAD:${id}]`
+const subjects = (doc) =>
+  doc
+    .texts()
+    .filter((t) => t.startsWith('Subject: '))
+    .map((t) => t.slice(9))
+
+describe.each([
+  ['code.gs', runCodeGs],
+  ['src/index.js', runIndexJs],
+])('%s', (_name, run) => {
+  const setup = (...threads) => {
+    const world = createWorld()
+    const group = world.groups.trigger
+    threads.forEach((t) => group.trigger.addToThread(t))
+    return { world, group }
+  }
+  const twoMessages = (id, day) =>
+    createThread(id, day, [
+      { subject: `${id} newest`, hour: 2 },
+      { subject: `${id} oldest`, hour: 1 },
+    ])
+
+  test('writes a thread with newest message first, markers and separators', () => {
+    const { world, group } = setup(twoMessages('a', 1))
+
+    run(world)
+
+    const texts = group.doc.texts()
+    expect(texts[0]).toBe('==============================')
+    expect(subjects(group.doc)).toEqual(['a newest', 'a oldest'])
+    expect(texts.filter((t) => t.includes('[THREAD:'))).toEqual([marker('a')])
+    expect(texts[texts.length - 1]).toBe(marker('a'))
+    expect(group.trigger.ids()).toEqual([])
+    expect(group.archived.ids()).toEqual(['a'])
+  })
+
+  test('a re-labelled thread replaces its old copy and nothing else', () => {
+    const { world, group } = setup(twoMessages('a', 1), twoMessages('b', 2))
+    run(world)
+    const other = group.doc.texts().filter((t) => t.includes('b '))
+
+    const again = twoMessages('a', 3)
+    group.trigger.addToThread(again)
+    run(world)
+
+    expect(subjects(group.doc).sort()).toEqual([
+      'a newest',
+      'a oldest',
+      'b newest',
+      'b oldest',
+    ])
+    expect(group.doc.texts().filter((t) => t.includes('b '))).toEqual(other)
+    expect(
+      group.doc.texts().filter((t) => t.includes('[THREAD:a]'))
+    ).toHaveLength(1)
+  })
+
+  test('saves attachments, lists them in the Doc and renames on a name conflict', () => {
+    const first = createThread('a', 1, [
+      {
+        subject: 'with files',
+        hour: 1,
+        attachments: [attachment('r.pdf', 'one'), attachment('r.pdf', 'two')],
+      },
+    ])
+    const { world, group } = setup(first)
+
+    run(world)
+
+    const names = group.folder.names()
+    expect(names).toHaveLength(2)
+    expect(names[0]).toBe('r.pdf')
+    expect(names[1]).toMatch(/^r_\d{6}\.pdf$/)
+    const texts = group.doc.texts()
+    expect(texts).toContain('[Attachments]:')
+    expect(texts).toContain('- r.pdf')
+    expect(texts).toContain('- ' + names[1])
+  })
+
+  test('removes the trigger label only after the Doc is written', () => {
+    const thread = twoMessages('a', 1)
+    const { world, group } = setup(thread)
+    group.doc.failInsertAt = 3
+
+    run(world)
+
+    expect(group.trigger.ids()).toEqual(['a'])
+    expect(group.archived.ids()).toEqual([])
+  })
+
+  test('adds the archived label first, so a failure keeps the trigger label', () => {
+    const { world, group } = setup(twoMessages('a', 1))
+    group.archived.failAdd = true
+
+    run(world)
+
+    expect(group.trigger.ids()).toEqual(['a'])
+    expect(group.archived.ids()).toEqual([])
+  })
+
+  describe('failure followed by a successful retry leaves exactly one full copy', () => {
+    const expectOneFullCopy = (group) => {
+      expect(subjects(group.doc)).toEqual(['a newest', 'a oldest'])
+      expect(group.doc.texts().filter((t) => t.includes('[THREAD:'))).toEqual([
+        marker('a'),
+      ])
+      expect(
+        group.doc.texts().filter((t) => t === '==============================')
+      ).toHaveLength(1)
+    }
+
+    test('an unreadable message of a re-labelled thread keeps the old copy', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      run(world)
+      const before = group.doc.texts()
+      const failing = createThread('a', 1, [
+        { subject: 'a newest', hour: 2 },
+        { subject: 'a oldest', hour: 1, failIndex: 0 },
+      ])
+      failing.failRead = true
+      group.trigger.addToThread(failing)
+
+      run(world)
+      expect(group.doc.texts()).toEqual(before)
+
+      group.trigger.removeFromThread(failing)
+      group.trigger.addToThread(twoMessages('a', 1))
+      run(world)
+      expectOneFullCopy(group)
+    })
+
+    test('an insert failure removes the partial copy', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      group.doc.failInsertAt = 6
+
+      run(world)
+      expect(group.doc.texts()).toEqual([])
+      expect(group.trigger.ids()).toEqual(['a'])
+
+      group.doc.failInsertAt = null
+      run(world)
+      expectOneFullCopy(group)
+    })
+
+    test('an insert failure on a re-labelled thread keeps the old copy', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      run(world)
+      const before = group.doc.texts()
+      group.trigger.addToThread(twoMessages('a', 1))
+      group.doc.failInsertAt = group.doc.inserts + 6
+
+      run(world)
+      expect(group.doc.texts()).toEqual(before)
+
+      group.doc.failInsertAt = null
+      run(world)
+      expectOneFullCopy(group)
+    })
+
+    test('a removal failure while swapping out the old copy is repaired', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      run(world)
+      group.trigger.addToThread(twoMessages('a', 1))
+      group.doc.failRemoveAt = group.doc.removes + 2
+
+      run(world)
+      expect(group.trigger.ids()).toEqual(['a'])
+
+      group.doc.failRemoveAt = null
+      run(world)
+      expectOneFullCopy(group)
+    })
+  })
+
+  test('a retry does not save another copy of a renamed attachment', () => {
+    const make = () =>
+      createThread('a', 1, [
+        {
+          subject: 's',
+          hour: 1,
+          attachments: [attachment('r.pdf', 'one'), attachment('r.pdf', 'two')],
+        },
+      ])
+    const { world, group } = setup(make())
+    run(world)
+    for (let i = 0; i < 3; i++) {
+      group.trigger.addToThread(make())
+      run(world)
+    }
+
+    expect(group.folder.names()).toHaveLength(2)
+  })
+
+  test('failed threads do not use a batch slot, but a run stops near the time limit', () => {
+    let attempts = 0
+    const threads = Array.from({ length: 6 }, (_, i) => {
+      const thread = createThread(`t${i}`, i, [{ subject: `s${i}`, hour: 1 }])
+      const getMessages = thread.getMessages
+      thread.getMessages = () => {
+        attempts++
+        world.clock.now += 100 * 1000
+        return getMessages()
+      }
+      return thread
+    })
+    const { world, group } = setup(...threads)
+    group.archived.failAdd = true
+    world.configs = [{ ...CONFIG, batchSize: 1 }]
+
+    run(world)
+
+    // Failures use no batch slot (batchSize is 1), yet at 100 s per thread the
+    // 4 minute limit stops the run before the fourth thread is started.
+    expect(attempts).toBe(3)
+    expect(group.trigger.ids()).toHaveLength(6)
+  })
+
+  test('one failing configuration does not stop the next', () => {
+    const configs = [
+      CONFIG,
+      { triggerLabel: 't2', processedLabel: 'a2', docId: 'd2', folderId: 'f2' },
+    ]
+    const world = createWorld(configs)
+    const broken = createLabel()
+    broken.getThreads = () => {
+      throw new Error('cannot read threads')
+    }
+    world.groups.trigger.trigger = broken
+    world.groups.t2.trigger.addToThread(twoMessages('z', 1))
+
+    run(world)
+
+    expect(subjects(world.groups.t2.doc)).toEqual(['z newest', 'z oldest'])
+  })
+})

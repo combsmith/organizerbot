@@ -17,7 +17,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 - Prevents duplicate content when new messages arrive on existing threads
 - Each thread is identified by a unique ID embedded in its separator
-- Existing thread content is automatically removed and replaced with updated content
+- The updated copy is written first and the old copy is removed only once it is complete, so a failure never loses a thread's text
 - Ensures each thread appears exactly once in the document with the latest messages
 
 **Clean Output:**
@@ -41,7 +41,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Label Management:**
 
-- Automatically removes the trigger label and applies an "Archived" label after processing.
+- Applies the "Archived" label and then removes the trigger label after processing, so a failure never leaves a thread in neither label.
 
 > **Use a dedicated "save this" label.** After a thread is saved, the script removes the trigger label from it and adds the "archived" label (`processedLabel`). Do not use a label you want to keep on your mail as the `triggerLabel`.
 
@@ -66,19 +66,11 @@ sequenceDiagram
 
     loop For each thread in the batch (oldest to newest)
         Script->>Gmail: Get thread ID
-        Script->>Doc: Search for existing thread by ID
-
-        alt Thread exists in document
-            Doc-->>Script: Return thread location
-            Script->>Doc: Remove old thread content
-        end
-
         Script->>Gmail: Get all messages in thread
         Script->>Script: Sort messages by date (oldest first)
+        Script->>Script: Read and clean every message body
 
         loop For each message (oldest to newest)
-            Script->>Script: Clean message body
-            Script->>Doc: Insert at top (prepend):<br/>- Subject<br/>- Date<br/>- Content
 
             alt Message has attachments
                 loop For each attachment
@@ -100,15 +92,21 @@ sequenceDiagram
                 end
             end
 
+        end
+
+        loop For each message (oldest to newest)
+            Script->>Doc: Insert at top (prepend):<br/>- Subject<br/>- Date<br/>- Content<br/>- Attachment lines
             alt Is oldest message in thread
-                Script->>Doc: Insert separator with thread ID:<br/>------------------------------[THREAD:id]
+                Script->>Doc: Insert separator with a pending thread ID marker
             else
                 Script->>Doc: Insert regular separator:<br/>------------------------------
             end
         end
 
-        Script->>Gmail: Remove trigger label from thread
+        Script->>Doc: Remove the old copy of the thread (if any)
+        Script->>Doc: Rename the marker to ------------------------------[THREAD:id]
         Script->>Gmail: Add processed label to thread
+        Script->>Gmail: Remove trigger label from thread
     end
 
     Script-->>User: Processing complete
@@ -126,11 +124,9 @@ The script prevents duplicate thread content when new messages arrive on existin
    ------------------------------[THREAD:1234567890abcdef]
    ```
 
-3. **Duplicate Detection**: Before inserting a thread, the script searches the document for the thread ID marker
+3. **Updated Insertion**: Every message is read first, attachments are saved to Drive, and the complete thread is inserted at the top under a pending marker. If anything fails, what was inserted is removed and the old copy stays.
 
-4. **Content Removal**: If found, all paragraphs from the thread separator backwards to the previous separator (or document start) are removed
-
-5. **Updated Insertion**: The complete thread with all messages (including new ones) is inserted at the top
+4. **Content Removal**: Only then are all paragraphs from the old thread separator backwards to the previous separator (or document start) removed, and the new copy's marker is finalised. A failed attempt is cleaned up and retried on the next run, and a retry does not save attachments again.
 
 **Result**: Each thread appears exactly once in the document, always showing the latest content.
 
