@@ -518,3 +518,28 @@ describe('Gmail to Drive integration with prepend behavior', () => {
     expect(fileNames.some((name) => name.includes('_123456'))).toBe(true)
   })
 })
+
+describe('processMessageToDoc marker lines', () => {
+  test('are indented in the subject, body and attachment names', () => {
+    const marker = '------------------------------[THREAD:other]'
+    const quoted = `x\n${marker}\ny`
+    const file = createBlob(Buffer.from('one'), quoted)
+    const message = createMessage({
+      subject: quoted,
+      body: quoted,
+      attachments: [file, file], // the second is listed as a skipped duplicate
+    })
+    const body = global.DocumentApp.openById('marker-doc').getBody()
+    const folder = global.DriveApp.getFolderById('marker-folder')
+
+    processMessageToDoc(message, body, folder)
+
+    const lines = body
+      .getParagraphs()
+      .map((p) => p.getText())
+      .join('\n')
+      .split('\n')
+    expect(lines.filter((l) => l === ' ' + marker)).toHaveLength(4)
+    expect(lines).not.toContain(marker)
+  })
+})
