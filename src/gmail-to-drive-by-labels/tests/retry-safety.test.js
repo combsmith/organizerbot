@@ -184,7 +184,7 @@ function createWorld(configs = [CONFIG]) {
   return world
 }
 
-function runCodeGs(world) {
+function loadCodeGs(world) {
   const context = vm.createContext({
     ...world.globals,
     getProcessConfig: () => world.configs,
@@ -192,7 +192,11 @@ function runCodeGs(world) {
   vm.runInContext(fs.readFileSync(CODE_GS, 'utf8'), context, {
     filename: CODE_GS,
   })
-  context.storeEmailsAndAttachments()
+  return context
+}
+
+function runCodeGs(world) {
+  loadCodeGs(world).storeEmailsAndAttachments()
 }
 
 function runIndexJs(world) {
@@ -579,5 +583,208 @@ describe.each([
     run(world)
 
     expect(subjects(world.groups.t2.doc)).toEqual(['z newest', 'z oldest'])
+  })
+
+  const TWO_CONFIGS = [
+    CONFIG,
+    { triggerLabel: 't2', processedLabel: 'a2', docId: 'd2', folderId: 'f2' },
+  ]
+
+  describe('the archive label does not exist', () => {
+    /** Hides the archive label until createLabel succeeds. */
+    const withoutArchiveLabel = (world) => {
+      const { GmailApp } = world.globals
+      const lookup = GmailApp.getUserLabelByName
+      const state = { canCreate: false, created: false, logs: [] }
+      GmailApp.getUserLabelByName = (name) =>
+        name === 'archived' && !state.created ? null : lookup(name)
+      GmailApp.createLabel = (name) => {
+        if (!state.canCreate) throw new Error('cannot create label')
+        state.created = true
+        return lookup(name)
+      }
+      world.globals.Logger = { log: (text) => state.logs.push(text) }
+      return state
+    }
+    const withFile = () =>
+      createThread('a', 1, [
+        { subject: 'a 1', hour: 1, attachments: [attachment('r.pdf', 'one')] },
+      ])
+
+    test('and cannot be created: nothing is written, saved or relabelled', () => {
+      const { world, group } = setup(withFile())
+      const state = withoutArchiveLabel(world)
+      const openDoc = jest.spyOn(world.globals.DocumentApp, 'openById')
+
+      run(world)
+
+      expect(openDoc).not.toHaveBeenCalled()
+      expect(group.doc.inserts).toBe(0)
+      expect(group.folder.names()).toEqual([])
+      expect(group.trigger.ids()).toEqual(['a'])
+      expect(state.logs).toEqual([
+        expect.stringMatching(/could not create label: archived.*next run/i),
+      ])
+    })
+
+    test('and cannot be created: other configurations are still processed', () => {
+      const world = createWorld(TWO_CONFIGS)
+      withoutArchiveLabel(world)
+      world.groups.trigger.trigger.addToThread(twoMessages('a', 1))
+      world.groups.t2.trigger.addToThread(twoMessages('z', 1))
+
+      run(world)
+
+      expect(world.groups.trigger.trigger.ids()).toEqual(['a'])
+      expect(subjects(world.groups.trigger.doc)).toEqual([])
+      expect(world.groups.t2.archived.ids()).toEqual(['z'])
+      expect(subjects(world.groups.t2.doc)).toEqual(['z newest', 'z oldest'])
+    })
+
+    test('and can be created on a later run: each waiting thread is saved once', () => {
+      const { world, group } = setup(withFile(), twoMessages('b', 2))
+      const state = withoutArchiveLabel(world)
+      run(world)
+      run(world)
+
+      state.canCreate = true
+      run(world)
+
+      expect(subjects(group.doc)).toEqual(['b newest', 'b oldest', 'a 1'])
+      expect(group.folder.names()).toEqual(['r.pdf'])
+      expect(group.trigger.ids()).toEqual([])
+      expect(group.archived.ids()).toEqual(['a', 'b'])
+    })
+  })
+
+  describe('saving the Doc', () => {
+    /** Records Doc saves and lock releases in order; saves of failId throw. */
+    const recordSaves = (world, failId) => {
+      const events = []
+      const { DocumentApp } = world.globals
+      const open = DocumentApp.openById
+      DocumentApp.openById = (id) => ({
+        ...open(id),
+        saveAndClose: () => {
+          events.push('save ' + id)
+          if (id === failId) throw new Error('save failed')
+        },
+      })
+      world.globals.LockService = {
+        getScriptLock: () => ({
+          tryLock: () => true,
+          releaseLock: () => events.push('release'),
+        }),
+      }
+      return events
+    }
+    // Only code.gs takes the script lock.
+    const release = _name === 'code.gs' ? ['release'] : []
+
+    test('happens after the writes and before the lock is released', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      const events = recordSaves(world)
+      const { insertParagraph } = group.doc.body
+      group.doc.body.insertParagraph = (index, text) => {
+        if (events.at(-1) !== 'insert') events.push('insert')
+        return insertParagraph(index, text)
+      }
+
+      run(world)
+
+      expect(events).toEqual(['insert', 'save doc', ...release])
+    })
+
+    test('a failing save does not stop the next configuration', () => {
+      const world = createWorld(TWO_CONFIGS)
+      const events = recordSaves(world, 'doc')
+      world.groups.trigger.trigger.addToThread(twoMessages('a', 1))
+      world.groups.t2.trigger.addToThread(twoMessages('z', 1))
+
+      run(world)
+
+      expect(events).toEqual(['save doc', 'save d2', ...release])
+      expect(world.groups.t2.archived.ids()).toEqual(['z'])
+      expect(subjects(world.groups.t2.doc)).toEqual(['z newest', 'z oldest'])
+    })
+
+    describe('during a rebuild', () => {
+      const setupRebuild = (failId) => {
+        const { world, group } = setup()
+        group.archived.addToThread(twoMessages('a', 1))
+        const events = recordSaves(world, failId)
+        group.doc.body.setText = () => events.push('clear')
+        const addToThread = group.trigger.addToThread
+        group.trigger.addToThread = (thread) => {
+          events.push('move')
+          addToThread(thread)
+        }
+        const props = {}
+        world.globals.PropertiesService = {
+          getUserProperties: () => ({
+            getProperty: (key) => props[key] || null,
+            setProperty: (key, value) => {
+              props[key] = value
+            },
+            deleteProperty: (key) => delete props[key],
+          }),
+        }
+        const rebuild = () =>
+          _name === 'code.gs'
+            ? loadCodeGs(world).rebuildAllDocs()
+            : core.rebuildAllDocs(world.configs, (config) =>
+                core.rebuildDoc(config, world.globals)
+              )
+        return { group, events, rebuild }
+      }
+
+      test('happens after the clear, before threads move and the lock is released', () => {
+        const { group, events, rebuild } = setupRebuild()
+
+        rebuild()
+
+        expect(events).toEqual(['clear', 'save doc', 'move', ...release])
+        expect(group.trigger.ids()).toEqual(['a'])
+      })
+
+      test('a failing save moves no threads', () => {
+        const { group, events, rebuild } = setupRebuild('doc')
+
+        // code.gs reports the failure by throwing, src/index.js by pausing.
+        try {
+          rebuild()
+        } catch (e) {
+          expect(e.message).toContain('save failed')
+        }
+
+        expect(events).toEqual(['clear', 'save doc', ...release])
+        expect(group.archived.ids()).toEqual(['a'])
+      })
+    })
+  })
+
+  test('marker lines in subjects and attachment names are indented', () => {
+    const quoted = `x\n${marker('b')}\ny`
+    const { world, group } = setup(
+      createThread('b', 1, [{ subject: 'b 1', hour: 1 }]),
+      createThread('a', 2, [
+        {
+          subject: quoted,
+          body: 'text',
+          hour: 1,
+          attachments: [
+            attachment(quoted, 'one'),
+            attachment(quoted, 'one'), // listed as a skipped duplicate
+          ],
+        },
+      ])
+    )
+
+    run(world)
+
+    // A line break inside inserted text starts a new paragraph in a real Doc.
+    const lines = group.doc.texts().join('\n').split('\n')
+    expect(lines.filter((l) => l === ' ' + marker('b'))).toHaveLength(3)
+    expect(lines.filter((l) => l === marker('b'))).toHaveLength(1)
   })
 })
