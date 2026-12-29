@@ -309,7 +309,7 @@ describe('per-configuration error handling in code.gs', () => {
     expect(firstServices.trigger.ids()).toEqual(['t1'])
     // Second config succeeds (thread is processed)
     expect(secondLabel.ids()).toEqual([])
-    // Both results should be in the doc
+    // Only the second configuration's result reaches the doc
     expect(firstServices.subjects()).toEqual(['Day 9'])
   })
 })
