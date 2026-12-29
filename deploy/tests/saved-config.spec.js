@@ -480,12 +480,14 @@ test.describe('Configure', () => {
     const form = await openForm(page)
     await field(form, 'processedLabel').selectOption('receipts')
     await save(form)
-    expect(sourceOf(state, 'config')).toContain("processedLabel: 'receipts'")
+    expect(sourceOf(state, 'config')).toMatch(
+      /processedLabel: ["']receipts["']/
+    )
     await field(form, 'processedLabel').selectOption('receipts-archived')
     await save(form)
     expect(sourceOf(state, 'config')).toContain('receipts-archived')
-    expect(sourceOf(state, 'config')).not.toContain(
-      "processedLabel: 'receipts'"
+    expect(sourceOf(state, 'config')).not.toMatch(
+      /processedLabel: ["']receipts["']/
     )
   })
 

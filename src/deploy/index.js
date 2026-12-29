@@ -727,6 +727,31 @@ function parseConfigLiteral(source, masked, start) {
 }
 
 /**
+ * Whether an assignment sits at the top level of the file as its own
+ * statement, so it always runs. Assignments inside blocks, functions or
+ * conditions (`if (x) { A = 1 }`, `else A = 1`) are not effective settings.
+ *
+ * @param {string} masked - Source with strings and comments blanked.
+ * @param {number} index - Where the assignment's variable name starts.
+ * @returns {boolean}
+ */
+function isTopLevelAssignment(masked, index) {
+  const before = masked.slice(0, index)
+  let depth = 0
+  for (const ch of before) {
+    if ('{(['.includes(ch)) depth++
+    else if ('})]'.includes(ch)) depth--
+  }
+  if (depth !== 0) return false
+  if (/(^|[;},])\s*((var|let|const)\s+)?$/.test(before)) return true
+  // A new line also ends a statement, unless a condition or `else` is open.
+  return (
+    /\n\s*((var|let|const)\s+)?$/.test(before) &&
+    !/(\)|\belse|\bdo)\s*$/.test(before)
+  )
+}
+
+/**
  * Reads the config entries from a script's config.gs.
  *
  * @param {string} catalogId - Catalog id of the script.
@@ -771,10 +796,14 @@ function parseConfigSource(catalogId, source) {
         /\b(SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\s*=\s*/g
       )) {
         const start = match.index + match[0].length
+        const key = legacyKeys[match[1]]
+        // A conditional, scoped or repeated assignment is not a plain setting.
+        if (!isTopLevelAssignment(masked, match.index)) return null
+        if (legacyEntry && key in legacyEntry) return null
         const { value, end } = parseConfigLiteral(source, masked, start)
         // Only a new statement may follow, so `'a' + 'b'` is refused.
         if (!/^\s*($|[;,}\w$])/.test(masked.slice(end))) return null
-        legacyEntry = { ...legacyEntry, [legacyKeys[match[1]]]: value }
+        legacyEntry = { ...legacyEntry, [key]: value }
       }
     }
   } catch {

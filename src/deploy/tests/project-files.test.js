@@ -321,6 +321,16 @@ b',
     ['unrelated code', 'function other() {}'],
     ['a computed legacy value', 'var SPREADSHEET_ID = getId()'],
     ['a concatenated legacy value', "var SPREADSHEET_ID = 'sheet-' + '123'"],
+    [
+      'a conditional legacy assignment',
+      "var SPREADSHEET_ID = 'prod'; if (false) { SPREADSHEET_ID = 'test'; }",
+    ],
+    [
+      'a function-local legacy assignment',
+      "function f() { var SHEET_NAME = 'Tab' }",
+    ],
+    ['an unbraced conditional legacy assignment', "if (x) SHEET_NAME = 'Tab'"],
+    ['a repeated legacy assignment', "var SHEET_NAME = 'a'; SHEET_NAME = 'b'"],
   ])('refuses %s', (_, source) => {
     expect(parseConfigSource(SHEETS, source)).toBeNull()
   })
