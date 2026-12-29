@@ -188,6 +188,18 @@ describe('settings kept in a file not named config', () => {
     expect(findConfigFile([manifest, file], id)).toBe(file)
   })
 
+  test('findConfigFile ignores a variable local to a function', () => {
+    const helper = {
+      name: 'Helper',
+      type: 'SERVER_JS',
+      source:
+        'function f() {\n  var SYNC_CONFIGS = []\n  return SYNC_CONFIGS\n}\n',
+    }
+    expect(findConfigFile([manifest, helper], SHEETS)).toBeUndefined()
+    const top = { ...helper, source: `${helper.source}var SYNC_CONFIGS = []` }
+    expect(findConfigFile([manifest, top], SHEETS)).toBe(top)
+  })
+
   test('findConfigFile does not take a comparison for the settings file', () => {
     const helper = {
       name: 'Helper',
@@ -725,8 +737,10 @@ describe('deploy/index.html', () => {
       return block[0]
         .replace(/^\s*(\/\/|\/?\*).*$/gm, '')
         .replace(
-          /((?<=[(,=>:[!&|?{};]\s*|\breturn\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`)|\s+/g,
-          (_, literal) => literal || ''
+          /((?<=[(,=>:[!&|?{};]\s*|\breturn\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`)|((?<=[\w$])\s+(?=[\w$])|(?<=\+)\s+(?=\+)|(?<=-)\s+(?=-))|\s+/g,
+          // Whitespace that separates tokens (`return value`, `- -x`) stays as
+          // one space, so copies that tokenize differently do not compare equal.
+          (_, literal, separator) => literal || (separator ? ' ' : '')
         )
         .replace(/,(?=[)\]}])/g, '')
     }

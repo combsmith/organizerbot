@@ -600,6 +600,25 @@ function hasComment(text) {
 }
 
 /**
+ * Whether the pattern matches in code outside any braces, so a local variable
+ * inside a function is not taken for a declaration.
+ *
+ * @param {RegExp} re - Pattern to look for.
+ * @param {string} source - JavaScript source.
+ * @returns {boolean}
+ */
+function hasTopLevelMatch(re, source) {
+  const masked = maskNonCode(source)
+  const global = new RegExp(re.source, 'g')
+  for (const match of masked.matchAll(global)) {
+    const before = masked.slice(0, match.index)
+    const depth = before.split('{').length - before.split('}').length
+    if (depth <= 0) return true
+  }
+  return false
+}
+
+/**
  * Finds the file that holds a script's settings. That is `config`, or when
  * there is none, another script file (not code or setup) that declares the
  * script's settings, such as a manually created `Config.gs`.
@@ -624,7 +643,7 @@ function findConfigFile(files, catalogId) {
   )
   // The main declaration wins over the legacy variables in any file.
   const find = (re) =>
-    scripts.find((f) => isNamed(f) && re.test(maskNonCode(f.source || '')))
+    scripts.find((f) => isNamed(f) && hasTopLevelMatch(re, f.source || ''))
   // A `config` file whose declaration is hidden by a regular expression is
   // still the settings file; reading it is refused rather than adding another.
   // A readable declaration in another file wins over it.
