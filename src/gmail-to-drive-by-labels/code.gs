@@ -43,6 +43,10 @@ function storeEmailsAndAttachments() {
   console.log('[storeEmailsAndAttachments] Completed all processing')
 }
 
+// A marker line is the whole paragraph: 30 dashes, then [THREAD:id].
+var THREAD_MARKER_PREFIX = '------------------------------[THREAD:'
+var THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\n]+\]$/
+
 /**
  * Remove existing thread content from the document by finding and deleting
  * all paragraphs between the thread's separator and the next separator (or start).
@@ -54,7 +58,7 @@ function storeEmailsAndAttachments() {
 function removeExistingThreadFromDoc(body, threadId) {
   if (!threadId) return false
 
-  var threadMarker = '[THREAD:' + threadId + ']'
+  var threadMarker = THREAD_MARKER_PREFIX + threadId + ']'
   var numChildren = body.getNumChildren()
 
   // Find the separator containing this thread ID
@@ -63,7 +67,7 @@ function removeExistingThreadFromDoc(body, threadId) {
     var child = body.getChild(i)
     if (child.getType() === DocumentApp.ElementType.PARAGRAPH) {
       var text = child.asParagraph().getText()
-      if (text.indexOf(threadMarker) !== -1) {
+      if (text === threadMarker) {
         threadSeparatorIndex = i
         break
       }
@@ -86,8 +90,9 @@ function removeExistingThreadFromDoc(body, threadId) {
     var child = body.getChild(i)
     if (child.getType() === DocumentApp.ElementType.PARAGRAPH) {
       var text = child.asParagraph().getText()
-      // Stop when we hit another thread separator (indicated by [THREAD:])
-      if (text.indexOf('[THREAD:') !== -1) {
+      // Stop at another thread's marker line (mail text that merely quotes a
+      // marker is not one, as it is not a whole line of its own)
+      if (THREAD_MARKER_LINE.test(text)) {
         threadStartIndex = i + 1 // Start after the previous thread separator
         break
       }
@@ -794,14 +799,14 @@ function processLabelGroup(config, runStartTime) {
  * finalised thread id.
  */
 function renameThreadMarker(body, fromId, toId) {
-  var from = '[THREAD:' + fromId + ']'
+  var from = THREAD_MARKER_PREFIX + fromId + ']'
   var n = body.getNumChildren()
   for (var i = 0; i < n; i++) {
     var child = body.getChild(i)
     if (child.getType() === DocumentApp.ElementType.PARAGRAPH) {
       var para = child.asParagraph()
-      if (para.getText().indexOf(from) !== -1) {
-        para.setText('------------------------------[THREAD:' + toId + ']')
+      if (para.getText() === from) {
+        para.setText(THREAD_MARKER_PREFIX + toId + ']')
       }
     }
   }

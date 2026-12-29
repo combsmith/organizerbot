@@ -41,7 +41,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Label Management:**
 
-- Applies the "Archived" label and then removes the trigger label after processing, so a failure never leaves a thread in neither label.
+- Applies the "Archived" label and then removes the trigger label after processing, so a failed label step never leaves a thread in neither label. One exception: if the archive label does not exist and cannot be created, the trigger label is still removed and the thread ends up in neither label.
 
 > **Use a dedicated "save this" label.** After a thread is saved, the script removes the trigger label from it and adds the "archived" label (`processedLabel`). Do not use a label you want to keep on your mail as the `triggerLabel`.
 
@@ -80,14 +80,14 @@ sequenceDiagram
                         Script->>Drive: Compare SHA-256 hashes
 
                         alt Hashes match (duplicate)
-                            Script->>Doc: Insert "[DUPLICATE SKIPPED]"
+                            Script->>Script: Keep a "[DUPLICATE SKIPPED]" line for the Doc
                         else Different content
                             Script->>Drive: Save with timestamp in filename
-                            Script->>Doc: Insert attachment reference
+                            Script->>Script: Keep an attachment line for the Doc
                         end
                     else New file
                         Script->>Drive: Save attachment
-                        Script->>Doc: Insert attachment reference
+                        Script->>Script: Keep an attachment line for the Doc
                     end
                 end
             end
@@ -136,7 +136,7 @@ The script prevents duplicate thread content when new messages arrive on existin
 
 - Threads are sorted by last message date and processed oldest-first
 - Since each thread is prepended, the newest thread within each run ends up at the top (an older thread labelled later goes on top of earlier runs)
-- Each run processes up to `batchSize` successfully saved threads per configuration, starting with the oldest. A thread that fails keeps its trigger label, uses no slot and is retried next run; a run stops starting new threads near the 4 minute time limit. Unprocessed threads keep the trigger label for the next run
+- Each run processes up to `batchSize` successfully saved threads per configuration, starting with the oldest. A thread that fails keeps its trigger label, uses no slot and is retried next run; a run stops starting new threads near the 4 minute time limit. Unprocessed threads keep the trigger label for the next run. Threads that keep failing are retried first every run, so a run spends time on them and can start newer threads later than it otherwise would
 - Sorting happens before processing to ensure consistent order regardless of Gmail API's return order
 
 **Message Order** (within each thread):
@@ -305,8 +305,11 @@ After normalization (as it appears in the document):
 
 ```
 Thank you!
+
 John Doe
+
 Software Engineer
+
 Acme Corp
 ```
 

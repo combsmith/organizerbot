@@ -7,6 +7,10 @@
 
 const { getCleanBody, getFileHash } = require('../../gas-utils')
 
+// A marker line is the whole paragraph: 30 dashes, then [THREAD:id].
+const THREAD_MARKER_PREFIX = '------------------------------[THREAD:'
+const THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\n]+\]$/
+
 /**
  * Remove existing thread content from the document by finding the separator
  * containing the given thread ID and deleting all paragraphs from the previous
@@ -20,13 +24,13 @@ function removeExistingThread(body, threadId) {
   if (!threadId) return false
 
   const paragraphs = body.getParagraphs()
-  const threadMarker = `[THREAD:${threadId}]`
+  const threadMarker = `${THREAD_MARKER_PREFIX}${threadId}]`
 
   // Find the separator containing this thread ID
   let threadSeparatorIndex = -1
   for (let i = 0; i < paragraphs.length; i++) {
     const text = paragraphs[i].getText()
-    if (text.includes(threadMarker)) {
+    if (text === threadMarker) {
       threadSeparatorIndex = i
       break
     }
@@ -46,8 +50,9 @@ function removeExistingThread(body, threadId) {
   let threadStartIndex = 0
   for (let i = threadSeparatorIndex - 1; i >= 0; i--) {
     const text = paragraphs[i].getText()
-    // Stop when we hit another thread separator (indicated by [THREAD:])
-    if (text.includes('[THREAD:')) {
+    // Stop at another thread's marker line (mail text that merely quotes a
+    // marker is not one, as it is not a whole line of its own)
+    if (THREAD_MARKER_LINE.test(text)) {
       threadStartIndex = i + 1 // Start after the previous thread separator
       break
     }
@@ -467,10 +472,10 @@ function findRenamedCopy(folder, fileName, blob, getFileHash) {
  * finalised thread id.
  */
 function renameThreadMarker(body, fromId, toId) {
-  const from = `[THREAD:${fromId}]`
+  const from = `${THREAD_MARKER_PREFIX}${fromId}]`
   body.getParagraphs().forEach((para) => {
-    if (para.getText().includes(from)) {
-      para.setText(`------------------------------[THREAD:${toId}]`)
+    if (para.getText() === from) {
+      para.setText(`${THREAD_MARKER_PREFIX}${toId}]`)
     }
   })
 }

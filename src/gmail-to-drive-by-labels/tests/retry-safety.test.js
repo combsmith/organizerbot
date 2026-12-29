@@ -473,6 +473,72 @@ describe.each([
     expect(group.folder.names()).toHaveLength(2)
   })
 
+  test('a renamed copy is reused only when its content matches', () => {
+    const { world, group } = setup(
+      createThread('a', 1, [
+        { subject: 's', hour: 1, attachments: [attachment('r.pdf', 'new')] },
+      ])
+    )
+    // Same name and same size as the new attachment, but different content.
+    group.folder.createFile(createBlob(Buffer.from('old'), 'r.pdf'))
+    group.folder.createFile(createBlob(Buffer.from('zzz'), 'r_090000.pdf'))
+
+    run(world)
+
+    expect(group.folder.names()).toEqual([
+      'r.pdf',
+      'r_090000.pdf',
+      'r_120000.pdf',
+    ])
+  })
+
+  test('the time limit is shared across configurations', () => {
+    const configs = [
+      CONFIG,
+      { triggerLabel: 't2', processedLabel: 'a2', docId: 'd2', folderId: 'f2' },
+    ]
+    const world = createWorld(configs)
+    const slow = twoMessages('slow', 1)
+    const getMessages = slow.getMessages
+    slow.getMessages = () => {
+      world.clock.now += 5 * MINUTE
+      return getMessages()
+    }
+    world.groups.trigger.trigger.addToThread(slow)
+    world.groups.t2.trigger.addToThread(twoMessages('late', 1))
+
+    run(world)
+
+    expect(world.groups.trigger.archived.ids()).toEqual(['slow'])
+    expect(world.groups.t2.trigger.ids()).toEqual(['late'])
+    expect(subjects(world.groups.t2.doc)).toEqual([])
+  })
+
+  test('mail text that quotes a marker does not delete other text', () => {
+    const quoting = () =>
+      createThread('a', 2, [
+        { subject: 'a 3', hour: 3 },
+        {
+          subject: 'a 2',
+          hour: 2,
+          body: `see:\n${marker('a')}\n${marker('b')}\nthanks`,
+        },
+        { subject: 'a 1', hour: 1 },
+      ])
+    const { world, group } = setup(createThread('b', 1, [{ subject: 'b 1' }]))
+    group.trigger.addToThread(quoting())
+    run(world)
+    group.trigger.addToThread(quoting())
+    run(world)
+
+    expect(subjects(group.doc)).toEqual(['a 3', 'a 2', 'a 1', 'b 1'])
+    expect(
+      group.doc
+        .texts()
+        .filter((t) => t.startsWith('------------------------------[THREAD:'))
+    ).toEqual([marker('a'), marker('b')])
+  })
+
   test('failed threads do not use a batch slot, but a run stops near the time limit', () => {
     let attempts = 0
     const threads = Array.from({ length: 6 }, (_, i) => {
