@@ -403,6 +403,471 @@ function computeDeployButtonState({
   return { disabled, label: 'Deploy to my account' }
 }
 
+// ── Project files and saved config ────────────────────────────────────────────
+// Everything from here to the matching end marker is duplicated between
+// src/deploy/index.js (tested) and deploy/index.html (a static page that cannot
+// import modules). A Jest test fails if the two copies differ.
+
+// Used when the browser does not report a usable IANA time zone.
+const FALLBACK_TIME_ZONE = 'Etc/UTC'
+
+/**
+ * Returns `timeZone` when it looks like an IANA zone name, otherwise a fallback.
+ * Browsers can report nothing, `Etc/Unknown`, or a bare offset such as `+05:30`,
+ * none of which an Apps Script manifest accepts.
+ *
+ * @param {string|undefined} timeZone - Zone reported by the browser.
+ * @returns {string} A zone that is safe to write to the manifest.
+ */
+function resolveTimeZone(timeZone) {
+  const isZoneName =
+    typeof timeZone === 'string' &&
+    /^[A-Za-z][\w+-]*(\/[\w+-]+)*$/.test(timeZone) &&
+    timeZone !== 'Etc/Unknown'
+  return isZoneName ? timeZone : FALLBACK_TIME_ZONE
+}
+
+/**
+ * Builds the appsscript.json manifest for a newly created project.
+ * oauthScopes is intentionally omitted: Google infers the scopes from the
+ * uploaded code, so runtime permissions are never accidentally restricted.
+ * executionApi.access registers the project as API-executable on creation.
+ *
+ * @param {string} timeZone - IANA time zone for the project.
+ * @returns {string} Manifest JSON.
+ */
+function buildManifest(timeZone) {
+  return JSON.stringify({
+    timeZone,
+    dependencies: {},
+    exceptionLogging: 'STACKDRIVER',
+    runtimeVersion: 'V8',
+    executionApi: { access: 'MYSELF' },
+  })
+}
+
+/**
+ * Reads the time zone from a project's manifest.
+ *
+ * @param {Array<{name: string, source: string}>} files - Project files.
+ * @returns {string|null} The zone, or null when it cannot be read.
+ */
+function getManifestTimeZone(files) {
+  const manifest = files.find((f) => f.name === 'appsscript')
+  try {
+    return JSON.parse(manifest.source).timeZone || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Builds the complete file list for a deploy. The API replaces the whole
+ * project, so any file left out of this list is deleted.
+ *
+ * For an existing project only setup.gs and code.gs are replaced. The manifest
+ * (which holds the time zone), config.gs and every file the deployer does not
+ * own are sent back unchanged. A project holding nothing but the manifest was
+ * created but never deployed to, so it is treated as new.
+ *
+ * @param {object} params
+ * @param {Array<object>|null} params.existingFiles - Current files, or null for
+ *   a project that was just created.
+ * @param {Array<{name: string, source: string}>} params.sourceFiles - Latest
+ *   `code` and `config` template sources.
+ * @param {string} params.setupSource - Source for setup.gs.
+ * @param {string} params.timeZone - Time zone for a new project.
+ * @returns {Array<{name: string, type: string, source: string}>}
+ */
+function buildDeployFiles({
+  existingFiles,
+  sourceFiles,
+  setupSource,
+  timeZone,
+}) {
+  const latest = [
+    { name: 'appsscript', type: 'JSON', source: buildManifest(timeZone) },
+    { name: 'setup', type: 'SERVER_JS', source: setupSource },
+    ...sourceFiles.map((f) => ({
+      name: f.name,
+      type: 'SERVER_JS',
+      source: f.source,
+    })),
+  ]
+  const existing = existingFiles || []
+  if (existing.every((f) => f.name === 'appsscript')) return latest
+
+  // An HTML file may share a name with one of ours; it is still the user's.
+  const isSameFile = (a, b) =>
+    a.name === b.name && (a.type === 'HTML') === (b.type === 'HTML')
+  const kept = existing.map((file) => {
+    const replacement = latest.find((f) => isSameFile(f, file))
+    const isReplaced =
+      replacement && (file.name === 'setup' || file.name === 'code')
+    return isReplaced ? { ...file, source: replacement.source } : file
+  })
+  const missing = latest.filter((f) => !existing.some((e) => isSameFile(e, f)))
+  return [...kept, ...missing]
+}
+
+// Where each script's config.gs declares its array of entries, and how to
+// declare it when the file does not.
+const CONFIG_DECLARATIONS = {
+  'calendar-to-briefing-doc': {
+    name: 'BRIEFING_CONFIGS',
+    pattern: /\bBRIEFING_CONFIGS\s*=\s*/,
+    indent: '',
+    declare: (entries) => `var BRIEFING_CONFIGS = ${entries}\n`,
+  },
+  'gmail-to-drive-by-labels': {
+    name: 'getProcessConfig',
+    pattern: /\bfunction\s+getProcessConfig\s*\(\s*\)\s*\{\s*return[ \t]*/,
+    indent: '  ',
+    declare: (entries) =>
+      `function getProcessConfig() {\n  return ${entries}\n}\n`,
+  },
+  'calendar-to-sheets': {
+    name: 'SYNC_CONFIGS',
+    pattern: /\bSYNC_CONFIGS\s*=\s*/,
+    indent: '',
+    declare: (entries) => `var SYNC_CONFIGS = ${entries}\n`,
+  },
+}
+
+// Form field → config.gs key. `fallback` is the value the script itself uses
+// when the key is missing.
+const CONFIG_FIELDS = {
+  'calendar-to-briefing-doc': [
+    { field: 'lookaheadDays', key: 'lookaheadDays', fallback: 7 },
+    { field: 'email', key: 'emailRecipients', fallback: [] },
+    { field: 'subject', key: 'emailSubject', fallback: 'Weekly Briefing' },
+    { field: 'frequency', key: 'scheduleFrequency', fallback: 'weekly' },
+    { field: 'triggerHour', key: 'scheduleHour', fallback: 7 },
+    { field: 'triggerDay', key: 'scheduleDay', fallback: 'MONDAY' },
+    { field: 'triggerInterval', key: 'scheduleIntervalDays', fallback: 1 },
+  ],
+  'gmail-to-drive-by-labels': [
+    { field: 'triggerLabel', key: 'triggerLabel', fallback: '' },
+    { field: 'processedLabel', key: 'processedLabel', fallback: '' },
+    { field: 'docId', key: 'docId', fallback: '' },
+    { field: 'folderId', key: 'folderId', fallback: '' },
+  ],
+  'calendar-to-sheets': [
+    { field: 'spreadsheetId', key: 'spreadsheetId', fallback: '' },
+    { field: 'sheetName', key: 'sheetName', fallback: 'Sheet1' },
+    { field: 'calendarId', key: 'calendarId', fallback: '' },
+  ],
+}
+
+/**
+ * Blanks out comments and string contents without changing any offsets, so
+ * code can be searched without matching text inside them.
+ *
+ * @param {string} source - JavaScript source.
+ * @returns {string} Same-length source.
+ */
+function maskNonCode(source) {
+  const blank = (text) => text.replace(/[^\n]/g, ' ')
+  return source.replace(
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g,
+    (match) =>
+      match[0] === '/'
+        ? blank(match)
+        : match[0] + blank(match.slice(1, -1)) + match[0]
+  )
+}
+
+/**
+ * Parses the array, object, string, number, boolean or null literal at `start`.
+ * config.gs is code from the user's project, so it is read, never executed.
+ *
+ * @param {string} source - JavaScript source.
+ * @param {string} masked - `maskNonCode(source)`.
+ * @param {number} start - Offset of the literal.
+ * @returns {{value: *, end: number}} The value and the offset just after it.
+ * @throws {Error} When the value is anything other than a plain literal.
+ */
+function parseConfigLiteral(source, masked, start) {
+  const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v' }
+  const KEYWORDS = new Map([
+    ['true', true],
+    ['false', false],
+    ['null', null],
+    ['undefined', undefined],
+  ])
+  let pos = start
+
+  const fail = () => {
+    throw new SyntaxError(`Unsupported config value at offset ${pos}`)
+  }
+  const skipSpace = () => {
+    while (/\s/.test(masked.charAt(pos))) pos++
+  }
+  const readToken = () => {
+    const token = /^-?[\w.$]*/.exec(masked.slice(pos))[0]
+    if (!token) fail()
+    pos += token.length
+    return token
+  }
+  const isQuote = () => /['"`]/.test(masked.charAt(pos))
+
+  const readString = () => {
+    const quote = masked.charAt(pos)
+    const end = masked.indexOf(quote, pos + 1)
+    const raw = source.slice(pos + 1, end)
+    if (end < 0 || (quote === '`' && raw.includes('${'))) fail()
+    pos = end + 1
+    return raw.replace(
+      /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|(\r\n|[\s\S]))/g,
+      (_, point, unit, byte, char) => {
+        const code = point || unit || byte
+        if (code) return String.fromCodePoint(Number.parseInt(code, 16))
+        if (/[\r\n]/.test(char)) return ''
+        return ESCAPES[char] || (char === '0' ? '\0' : char)
+      }
+    )
+  }
+
+  // Reads comma-separated items up to `close`, allowing a trailing comma.
+  const readItems = (close, readItem) => {
+    pos++
+    skipSpace()
+    while (masked.charAt(pos) !== close) {
+      readItem()
+      skipSpace()
+      if (masked.charAt(pos) === ',') pos++
+      else if (masked.charAt(pos) !== close) fail()
+      skipSpace()
+    }
+    pos++
+  }
+
+  const readValue = () => {
+    skipSpace()
+    if (isQuote()) return readString()
+    if (masked.charAt(pos) === '[') {
+      const items = []
+      readItems(']', () => items.push(readValue()))
+      return items
+    }
+    if (masked.charAt(pos) === '{') {
+      const object = {}
+      readItems('}', () => {
+        const key = isQuote() ? readString() : readToken()
+        skipSpace()
+        if (key === '__proto__' || masked.charAt(pos) !== ':') fail()
+        pos++
+        object[key] = readValue()
+      })
+      return object
+    }
+    const token = readToken()
+    if (KEYWORDS.has(token)) return KEYWORDS.get(token)
+    // A leading zero would be octal, so it is not read as decimal.
+    if (!/^-?(0|[1-9]\d*)(\.\d+)?$/.test(token)) fail()
+    return Number(token)
+  }
+
+  const value = readValue()
+  return { value, end: pos }
+}
+
+/**
+ * Reads the config entries from a script's config.gs.
+ *
+ * @param {string} catalogId - Catalog id of the script.
+ * @param {string} source - Contents of config.gs.
+ * @returns {{entries: object[], span: {start: number, end: number}|null}|null}
+ *   The entries and the position of the array they came from (null when the
+ *   file does not declare one), or null when the file contains code that
+ *   cannot be read safely.
+ */
+function parseConfigSource(catalogId, source) {
+  const declaration = CONFIG_DECLARATIONS[catalogId]
+  const masked = maskNonCode(source)
+  const uses = masked.match(new RegExp(`\\b${declaration.name}\\b`, 'g')) || []
+  let entries = []
+  let span = null
+  let legacyEntry = null
+  try {
+    if (uses.length > 0) {
+      const match = declaration.pattern.exec(masked)
+      // A second mention could change the array after it is declared.
+      if (!match || uses.length > 1) return null
+      const start = match.index + match[0].length
+      const { value, end } = parseConfigLiteral(source, masked, start)
+      const isEntryList =
+        Array.isArray(value) &&
+        value.every((e) => e && typeof e === 'object' && !Array.isArray(e))
+      // Only a new statement may follow, so `[...].concat(x)` is refused.
+      if (!isEntryList || !/^\s*($|[;}\w$])/.test(masked.slice(end))) {
+        return null
+      }
+      entries = value
+      span = { start, end }
+    }
+    if (entries.length === 0 && catalogId === 'calendar-to-sheets') {
+      // Single-mapping variables that code.gs still falls back to.
+      const legacyKeys = {
+        SPREADSHEET_ID: 'spreadsheetId',
+        SHEET_NAME: 'sheetName',
+        CALENDAR_ID: 'calendarId',
+      }
+      for (const match of masked.matchAll(
+        /\b(SPREADSHEET_ID|SHEET_NAME|CALENDAR_ID)\s*=\s*/g
+      )) {
+        const start = match.index + match[0].length
+        const { value } = parseConfigLiteral(source, masked, start)
+        legacyEntry = { ...legacyEntry, [legacyKeys[match[1]]]: value }
+      }
+    }
+  } catch {
+    return null
+  }
+  if (legacyEntry) entries = [legacyEntry]
+  else if (!span && masked.trim()) return null
+  return { entries, span }
+}
+
+/**
+ * Whether a briefing config entry includes the given calendar.
+ *
+ * @param {object} entry - A BRIEFING_CONFIGS entry.
+ * @param {{id: string, primary?: boolean}} calendar
+ * @returns {boolean}
+ */
+function isCalendarIncluded(entry, calendar) {
+  if (entry.useAllCalendars) {
+    return !(entry.excludeCalendars || []).includes(calendar.id)
+  }
+  return (
+    entry.calendarId === calendar.id ||
+    (entry.calendarId === 'primary' && Boolean(calendar.primary))
+  )
+}
+
+/**
+ * Converts a config entry to the strings shown in the Configure form.
+ *
+ * @param {string} catalogId - Catalog id of the script.
+ * @param {object} entry - A config entry; missing keys use the script's default.
+ * @returns {Object<string, string>} Form field → value.
+ */
+function configToFormValues(catalogId, entry) {
+  const values = {}
+  for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
+    // Hour 0 is midnight; every other falsy value means "use the default".
+    const isSet =
+      Boolean(entry[key]) || (field === 'triggerHour' && entry[key] === 0)
+    const value = isSet ? entry[key] : fallback
+    values[field] = (
+      Array.isArray(value) ? value.join(', ') : String(value)
+    ).trim()
+  }
+  return values
+}
+
+/**
+ * Formats a config value as JavaScript source.
+ *
+ * @param {*} value - A value produced by parseConfigLiteral.
+ * @param {string} indent - Indentation of the line the value starts on.
+ * @returns {string}
+ */
+function formatConfigLiteral(value, indent) {
+  if (!value || typeof value !== 'object') return String(JSON.stringify(value))
+  const inner = indent + '  '
+  if (Array.isArray(value)) {
+    if (!value.some((item) => item && typeof item === 'object')) {
+      return `[${value.map((item) => formatConfigLiteral(item, inner)).join(', ')}]`
+    }
+    const items = value.map(
+      (item) => `${inner}${formatConfigLiteral(item, inner)},\n`
+    )
+    return `[\n${items.join('')}${indent}]`
+  }
+  const lines = Object.entries(value).map(([key, item]) => {
+    const name = /^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)
+    return `${inner}${name}: ${formatConfigLiteral(item, inner)},\n`
+  })
+  return `{\n${lines.join('')}${indent}}`
+}
+
+/**
+ * Applies the Configure form to config.gs. Only the settings that differ from
+ * the saved ones change: other entries, settings the form does not show, and
+ * code around the array are kept. With no differences the source is returned
+ * as is.
+ *
+ * @param {string} catalogId - Catalog id of the script.
+ * @param {string} source - Current contents of config.gs.
+ * @param {Object<string, string>} values - Form field → value.
+ * @param {Array<{id: string, primary?: boolean, checked: boolean}>} [calendars]
+ *   Calendars listed in the briefing form.
+ * @returns {string} New contents of config.gs.
+ * @throws {Error} When the current contents cannot be read safely.
+ */
+function applyFormToConfig(catalogId, source, values, calendars = []) {
+  const config = parseConfigSource(catalogId, source)
+  if (!config) {
+    throw new Error(
+      'config.gs contains code this page cannot read, so it was not changed'
+    )
+  }
+  const { entries, span } = config
+  const isNew = entries.length === 0
+  const isBriefing = catalogId === 'calendar-to-briefing-doc'
+  const newEntry = isBriefing
+    ? { useAllCalendars: true, excludeCalendars: [] }
+    : {}
+  const entry = isNew ? newEntry : { ...entries[0] }
+  const saved = configToFormValues(catalogId, entry)
+  let changed = isNew && !span
+
+  if (calendars.some((c) => c.checked !== isCalendarIncluded(entry, c))) {
+    changed = true
+    // Exclusions for calendars the form could not list must survive.
+    const unlisted = (
+      (entry.useAllCalendars && entry.excludeCalendars) ||
+      []
+    ).filter((id) => !calendars.some((c) => c.id === id))
+    const unchecked = calendars.filter((c) => !c.checked).map((c) => c.id)
+    entry.useAllCalendars = true
+    entry.excludeCalendars = [...unlisted, ...unchecked]
+    delete entry.calendarId
+  }
+
+  const unusedField =
+    values.frequency === 'days' ? 'triggerDay' : 'triggerInterval'
+  for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
+    const value = (values[field] ?? saved[field]).trim()
+    if (value !== saved[field]) changed = true
+    else if (!isNew) continue
+    if (isNew && field === unusedField) continue
+    if (Array.isArray(fallback)) {
+      entry[key] = value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+    } else if (typeof fallback === 'number') {
+      const number = Number.parseInt(value, 10)
+      entry[key] = Number.isNaN(number) ? fallback : number
+    } else {
+      entry[key] = value || fallback
+    }
+  }
+  if (!changed) return source
+
+  const { indent, declare } = CONFIG_DECLARATIONS[catalogId]
+  const literal = formatConfigLiteral([entry, ...entries.slice(1)], indent)
+  if (span) {
+    return source.slice(0, span.start) + literal + source.slice(span.end)
+  }
+  const existing = source.trimEnd()
+  return (existing ? existing + '\n\n' : '') + declare(literal)
+}
+// ── End of project files and saved config ─────────────────────────────────────
+
 module.exports = {
   APPS_SCRIPT_API_BASE,
   GMAIL_API_BASE,
@@ -418,4 +883,13 @@ module.exports = {
   buildDeployErrorHtml,
   buildDeployBadgeHtml,
   computeDeployButtonState,
+  FALLBACK_TIME_ZONE,
+  resolveTimeZone,
+  buildManifest,
+  getManifestTimeZone,
+  buildDeployFiles,
+  parseConfigSource,
+  isCalendarIncluded,
+  configToFormValues,
+  applyFormToConfig,
 }
