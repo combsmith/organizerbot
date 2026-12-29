@@ -102,8 +102,8 @@ describe('rebuildDoc', () => {
     // Should not throw
     expect(() => rebuildDoc(config)).not.toThrow()
 
-    // Document should still be cleared
-    expect(body.getParagraphs()).toHaveLength(0)
+    // Document should not be cleared (nothing could restore its text)
+    expect(body.getParagraphs()).toHaveLength(1)
   })
 
   test('handles missing trigger label gracefully', () => {
@@ -465,7 +465,7 @@ describe('rebuildAllDocs', () => {
     // Run rebuild all
     expect(() => rebuildAllDocs()).not.toThrow()
 
-    // Verify document is cleared
-    expect(doc.getBody().getParagraphs()).toHaveLength(0)
+    // The archive label does not exist, so the document is not cleared
+    expect(doc.getBody().getParagraphs()).toHaveLength(1)
   })
 })
