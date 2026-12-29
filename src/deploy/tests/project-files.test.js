@@ -473,6 +473,12 @@ b',
     expect(parseConfigSource(SHEETS, saved).entries[0].custom).toBe(1e-7)
   })
 
+  test('refuses a number too large to save back', () => {
+    expect(
+      parseConfigSource(SHEETS, 'var SYNC_CONFIGS = [{ a: 1e999 }]')
+    ).toBeNull()
+  })
+
   test('refuses a getProcessConfig that does more than return an array', () => {
     const source = 'function getProcessConfig() { log(); return [] }'
     expect(parseConfigSource(GMAIL, source)).toBeNull()

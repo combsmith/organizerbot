@@ -1026,7 +1026,10 @@
           if (KEYWORDS.has(token)) return KEYWORDS.get(token)
           // A leading zero would be octal, so it is not read as decimal.
           if (!/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(token)) fail()
-          return Number(token)
+          const number = Number(token)
+          // `1e999` reads as Infinity, which would be saved back as null.
+          if (!Number.isFinite(number)) fail()
+          return number
         }
 
         const value = readValue()
