@@ -378,8 +378,8 @@ describe('processLabelGroup', () => {
     // Restore
     global.GmailApp.createLabel = originalCreateLabel
 
-    // Thread should still be moved (label creation error is non-fatal)
-    expect(triggerLabel.getThreads()).toHaveLength(0)
+    // Without an archive label the thread keeps its trigger label for a later run
+    expect(triggerLabel.getThreads()).toHaveLength(1)
   })
 
   test('processes attachments with deduplication', () => {
