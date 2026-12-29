@@ -334,29 +334,62 @@ function processMessagesToDoc(messages, body, folder, options = {}) {
 }
 
 /**
- * Sort threads by their last message date in reverse chronological order (newest first).
- * This ensures threads are always processed in the correct order regardless of how
- * the Gmail API returns them or when they were labeled.
+ * Number of threads to handle per run.
  *
- * @param {Array} threads - Array of Gmail thread objects
- * @returns {Array} Sorted array of threads (newest first)
+ * @param {Object} config - Configuration object
+ * @returns {number} config.batchSize, or 250 if missing or not a positive number
  */
+function getBatchSize(config) {
+  const parsed = Number.parseInt(config.batchSize, 10)
+  return parsed > 0 ? parsed : 250
+}
+
+/**
+ * Get every thread carrying the label. Gmail returns at most 500 threads per
+ * call, normally newest first, so finding the oldest requires reading all pages.
+ *
+ * @param {Object} label - Gmail label
+ * @returns {Array} All threads with the label
+ */
+function getAllThreads(label) {
+  const pageSize = 500
+  const threads = []
+  let page
+  do {
+    page = label.getThreads(threads.length, pageSize)
+    threads.push(...page)
+  } while (page.length === pageSize)
+  return threads
+}
+
+/**
+ * Get the time of a thread's last message without loading its messages where
+ * possible (test mocks may not provide getLastMessageDate).
+ *
+ * @param {Object} thread - Gmail thread object
+ * @returns {number} Timestamp in milliseconds
+ */
+function getLastMessageTime(thread) {
+  const date = thread.getLastMessageDate
+    ? thread.getLastMessageDate()
+    : thread.getMessages().at(-1).getDate()
+  return date.getTime()
+}
+
 /**
  * Sort threads by last message date (oldest first) for prepend-based processing.
  * Since messages are prepended at index 0, sorting oldest-first ensures the newest
  * thread is processed last and ends up at the top of the document.
+ * Dates are read once per thread to avoid repeated Gmail calls during the sort.
  *
  * @param {Array} threads - Array of Gmail thread objects
  * @returns {Array} Sorted array of threads (oldest first)
  */
 function sortThreadsByLastMessageDate(threads) {
-  return threads.slice().sort(function (a, b) {
-    const aMessages = a.getMessages()
-    const bMessages = b.getMessages()
-    const aLastDate = aMessages[aMessages.length - 1].getDate().getTime()
-    const bLastDate = bMessages[bMessages.length - 1].getDate().getTime()
-    return aLastDate - bLastDate // Ascending order (oldest first)
-  })
+  return threads
+    .map((thread) => ({ thread, time: getLastMessageTime(thread) }))
+    .sort((a, b) => a.time - b.time)
+    .map(({ thread }) => thread)
 }
 
 /**
@@ -391,8 +424,9 @@ function storeEmailsAndAttachments(configs, processLabelGroupFn) {
 /**
  * Processes a single configuration group (Label -> Doc + Folder).
  * Extracts threads from trigger label, processes them, and moves to processed label.
+ * Handles at most config.batchSize threads per run, oldest first.
  *
- * @param {Object} config - Configuration object with triggerLabel, processedLabel, docId, folderId
+ * @param {Object} config - Configuration object with triggerLabel, processedLabel, docId, folderId, batchSize
  * @param {Object} services - GAS services object with GmailApp, DocumentApp, DriveApp, Logger, Utilities, Session
  * @param {Object} helperFns - Helper functions object with getCleanBody, getFileHash, removeExistingThreadFromDoc
  */
@@ -442,8 +476,8 @@ function processLabelGroup(config, services, helperFns) {
     '[processLabelGroup] Retrieving threads for label:',
     triggerLabelName
   )
-  const threads = triggerLabel.getThreads()
-  if (!threads || threads.length === 0) {
+  const labelledThreads = getAllThreads(triggerLabel)
+  if (labelledThreads.length === 0) {
     Logger.log('No emails found for: ' + triggerLabelName)
     console.log(
       '[processLabelGroup] No threads found for label:',
@@ -451,13 +485,19 @@ function processLabelGroup(config, services, helperFns) {
     )
     return
   }
-  console.log('[processLabelGroup] Found', threads.length, 'threads to process')
 
-  // Sort threads by last message date (newest first) to ensure reverse chronological order
-  // This handles cases where Gmail API returns threads in random order or when older threads are labeled
-  const sortedThreads = sortThreadsByLastMessageDate(threads)
+  // Each thread is prepended to the Doc, so process oldest first to leave the
+  // newest on top. Threads beyond batchSize keep the trigger label for the next run.
+  const threads = sortThreadsByLastMessageDate(labelledThreads).slice(
+    0,
+    getBatchSize(config)
+  )
   console.log(
-    '[processLabelGroup] Sorted threads by last message date (newest first)'
+    '[processLabelGroup] Processing the oldest',
+    threads.length,
+    'of',
+    labelledThreads.length,
+    'labelled threads'
   )
 
   // 3. Open Destination Doc and Folder
@@ -483,7 +523,7 @@ function processLabelGroup(config, services, helperFns) {
 
   // 4. Process Emails
   let totalMessages = 0
-  sortedThreads.forEach((thread, threadIndex) => {
+  threads.forEach((thread, threadIndex) => {
     const messages = thread.getMessages()
     const threadId = thread.getId()
     console.log(
@@ -845,8 +885,7 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
 function rebuildDoc(config, services) {
   const { GmailApp, DocumentApp, PropertiesService } = services
   const maxExecutionTime = 4 * 60 * 1000 // 4 minutes (leaving 2 min buffer for 6 min limit)
-  const parsedBatchSize = Number.parseInt(config.batchSize, 10)
-  const batchSize = parsedBatchSize > 0 ? parsedBatchSize : 250
+  const batchSize = getBatchSize(config)
   const startTime = Date.now()
 
   console.log('[rebuildDoc] Starting rebuild for:', config.triggerLabel)

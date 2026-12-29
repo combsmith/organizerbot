@@ -43,6 +43,8 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 - Automatically removes the trigger label and applies an "Archived" label after processing.
 
+> **Use a dedicated "save this" label.** After a thread is saved, the script removes the trigger label from it and adds the "archived" label (`processedLabel`). Do not use a label you want to keep on your mail as the `triggerLabel`.
+
 ## How It Works
 
 ### End-to-End Processing Flow
@@ -59,9 +61,10 @@ sequenceDiagram
     Script->>Gmail: Get threads with trigger label
     Gmail-->>Script: Return threads (unordered)
 
-    Script->>Script: Sort threads by last message date (newest first)
+    Script->>Script: Sort threads by last message date (oldest first)
+    Script->>Script: Keep the oldest batchSize threads
 
-    loop For each thread
+    loop For each thread in the batch (oldest to newest)
         Script->>Gmail: Get thread ID
         Script->>Doc: Search for existing thread by ID
 
@@ -135,8 +138,9 @@ The script prevents duplicate thread content when new messages arrive on existin
 
 **Thread Order** (in document):
 
-- Threads are sorted by last message date
-- Newest threads appear at the top
+- Threads are sorted by last message date and processed oldest-first
+- Since each thread is prepended, the newest thread ends up at the top
+- Each run processes at most `batchSize` threads per configuration, starting with the oldest; the rest keep the trigger label for the next run
 - Sorting happens before processing to ensure consistent order regardless of Gmail API's return order
 
 **Message Order** (within each thread):
@@ -211,11 +215,12 @@ Open `Config.gs` and update the `PROCESS_CONFIG` array.
 function getProcessConfig() {
   return [
     {
-      // The label that triggers the script
+      // The label that triggers the script. It is REMOVED once a thread is saved,
+      // so use a dedicated "save this" label.
       // NOTE: For nested labels, use the full path: "Parent/Child"
       triggerLabel: 'Projects/school-mcaa',
-      driveFolderId: 'YOUR_GOOGLE_DRIVE_FOLDER_ID',
-      docsPrefix: '[SCHOOL-DOCS] ',
+
+      // The label added after saving, when the trigger label is removed
       processedLabel: 'Projects/school-mcaa-archived',
 
       // The Google Doc ID found in step 3
@@ -224,8 +229,8 @@ function getProcessConfig() {
       // The Drive Folder ID found in step 3
       folderId: 'YOUR_DRIVE_FOLDER_ID_HERE',
 
-      // Optional: number of emails/threads to process per execution (default is 250)
-      // Adjust this if you hit script timeouts during processing or rebuilds.
+      // Optional: maximum number of threads to process per run (default is 250)
+      // Lower this if you hit script timeouts during processing or rebuilds.
       batchSize: 250,
     },
   ]
@@ -240,8 +245,11 @@ function getProcessConfig() {
 2. Click **Run**.
 3. Grant permissions when prompted (access to Gmail, Drive, and Docs).
 4. Check the **Execution Log** for progress.
+5. If the label holds more than `batchSize` threads, run it again (or let the [automatic trigger](#automation-optional) do so) until no threads have the trigger label.
 
 ### Rebuilding Documents
+
+> **Warning:** `rebuildAllDocs` clears the entire Google Doc. Any notes you added to it by hand are lost. Copy them elsewhere first.
 
 If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to regenerate documents with new processing rules:
 
@@ -249,7 +257,8 @@ If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to 
 2. Click **Run** - this will:
    - Clear all configured Google Docs
    - Move all processed/archived emails back to their trigger labels
-3. Then run `storeEmailsAndAttachments` to reprocess all emails with the updated logic.
+3. If the log says the rebuild paused, run `rebuildAllDocs` again until it reports that preparation is complete.
+4. Then run `storeEmailsAndAttachments` to reprocess the emails with the updated logic, repeating until no threads have the trigger label.
 
 **Note:** The rebuild process moves (not copies) emails back to trigger labels, ensuring all emails are reprocessed exactly once with the latest logic while maintaining incremental processing to avoid script timeouts.
 
