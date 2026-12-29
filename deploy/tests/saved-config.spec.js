@@ -70,6 +70,10 @@ async function openPage(page, { tool = null, files = null } = {}) {
     contentResponse: null,
     /** A promise that keeps every upload waiting until it resolves. */
     holdPut: null,
+    /** Overrides the response to a project lookup: { status, body }. */
+    projectResponse: null,
+    /** Makes every upload fail with this HTTP status. */
+    putStatus: null,
   }
   const json = (route, body, status = 200) =>
     route.fulfill({
@@ -120,11 +124,19 @@ async function openPage(page, { tool = null, files = null } = {}) {
       return json(route, { scriptId: 'project-1' })
     }
     if (!route.request().url().endsWith('/content')) {
+      if (state.projectResponse) {
+        return json(
+          route,
+          state.projectResponse.body,
+          state.projectResponse.status
+        )
+      }
       return json(route, { scriptId: 'project-1' })
     }
     if (method === 'PUT') {
       state.puts++
       if (state.holdPut) await state.holdPut
+      if (state.putStatus) return json(route, {}, state.putStatus)
       state.files = JSON.parse(route.request().postData()).files
       return json(route, { files: state.files })
     }
@@ -723,5 +735,207 @@ test.describe('uploads do not overlap', () => {
     release()
     await expect(form.locator('.btn-primary')).toContainText('Saved')
     expect(sourceOf(state, 'config')).toContain('sheetName: "Mine"')
+  })
+})
+
+test.describe('hidden schedule fields', () => {
+  const WEEKLY = 'var BRIEFING_CONFIGS = []\n'
+
+  test('an unused interval is written once it is shown and saved', async ({
+    page,
+  }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.briefing,
+      files: deployedFiles(TOOLS.briefing, WEEKLY),
+    })
+    const form = await openForm(page)
+    await field(form, 'frequency').selectOption('days')
+    await field(form, 'triggerInterval').selectOption('5')
+    await field(form, 'frequency').selectOption('weekly')
+    await save(form)
+    expect(sourceOf(state, 'config')).not.toContain('scheduleIntervalDays')
+    await field(form, 'frequency').selectOption('days')
+    await save(form)
+    expect(sourceOf(state, 'config')).toMatch(/scheduleIntervalDays: 5/)
+  })
+
+  test('an unused weekday is written once it is shown and saved', async ({
+    page,
+  }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.briefing,
+      files: deployedFiles(TOOLS.briefing, WEEKLY),
+    })
+    const form = await openForm(page)
+    await field(form, 'triggerDay').selectOption('FRIDAY')
+    await field(form, 'frequency').selectOption('days')
+    await save(form)
+    expect(sourceOf(state, 'config')).not.toContain('FRIDAY')
+    await field(form, 'frequency').selectOption('weekly')
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('FRIDAY')
+  })
+})
+
+test.describe('project lookups and escaping', () => {
+  for (const status of [403, 500]) {
+    test(`a ${status} on the project lookup creates no second project`, async ({
+      page,
+    }) => {
+      const state = await openPage(page)
+      await page.evaluate(
+        ([id, title]) => storeScriptId(id, title, 'project-1'),
+        [TOOLS.gmail.id, TOOLS.gmail.title]
+      )
+      state.projectResponse = { status, body: {} }
+      await deploy(page, TOOLS.gmail)
+      await expect(page.locator('.status-error')).toBeVisible()
+      expect(state.created).toBe(0)
+      expect(state.puts).toBe(0)
+    })
+  }
+
+  test('a saved value added to a dropdown is text, not markup', async ({
+    page,
+  }) => {
+    const label = '<img id="evil" src=x>'
+    await openPage(page, {
+      tool: TOOLS.gmail,
+      files: deployedFiles(
+        TOOLS.gmail,
+        `function getProcessConfig() { return [{ triggerLabel: 'a', processedLabel: '${label}', docId: 'd', folderId: 'f' }] }\n`
+      ),
+    })
+    const form = await openForm(page)
+    await expect(field(form, 'processedLabel')).toHaveValue(label)
+    await expect(page.locator('#evil')).toHaveCount(0)
+  })
+
+  test('the project time zone is escaped', async ({ page }) => {
+    const files = deployedFiles(TOOLS.briefing, BRIEFING_CONFIG)
+    files[0].source = JSON.stringify({ timeZone: '<i id="tz">x</i>' })
+    await openPage(page, { tool: TOOLS.briefing, files })
+    const form = await openForm(page)
+    await expect(page.locator('#tz')).toHaveCount(0)
+    await expect(form).toContainText('<i id="tz">x</i>')
+  })
+
+  test('a file list without a manifest is not a stored project', async ({
+    page,
+  }) => {
+    const state = await openPage(page)
+    await page.evaluate(
+      ([id, title]) => storeScriptId(id, title, 'project-1'),
+      [TOOLS.gmail.id, TOOLS.gmail.title]
+    )
+    state.files = deployedFiles(TOOLS.gmail, GMAIL_CONFIG).filter(
+      (f) => f.name !== 'appsscript'
+    )
+    const found = await page.evaluate(() => findStoredDeployments([]))
+    expect(found).toEqual([])
+  })
+
+  test('a file list without a manifest cannot be linked', async ({ page }) => {
+    const state = await openPage(page)
+    state.files = deployedFiles(TOOLS.gmail, GMAIL_CONFIG).filter(
+      (f) => f.name !== 'appsscript'
+    )
+    await page.evaluate((id) => {
+      document.getElementById('recover-catalog-id').value = id
+      document.getElementById('recover-script-id').value = 'project-1'
+      return linkExistingProject()
+    }, TOOLS.gmail.id)
+    await expect(page.locator('.status-error')).toContainText(
+      'incomplete file list'
+    )
+    expect(
+      await page.evaluate(
+        ([id, title]) => getStoredScriptId(id, title),
+        [TOOLS.gmail.id, TOOLS.gmail.title]
+      )
+    ).toBeFalsy()
+  })
+})
+
+test.describe('write lock and calendars', () => {
+  test('the lock is released after a failed save', async ({ page }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
+    })
+    const form = await openForm(page)
+    await field(form, 'sheetName').fill('Mine')
+    state.putStatus = 500
+    await form.locator('.btn-primary').click()
+    await expect(page.locator('.status-error')).toContainText('Failed to save')
+    expect(await page.evaluate(() => projectWriteInFlight)).toBe(false)
+    state.putStatus = null
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('sheetName: "Mine"')
+  })
+
+  test('the lock is released after Update, and Update keeps custom files', async ({
+    page,
+  }) => {
+    const custom = [
+      { name: 'wrapper', type: 'SERVER_JS', source: 'function mine() {}' },
+      { name: 'page', type: 'HTML', source: '<p>mine</p>' },
+    ]
+    const before = deployedFiles(TOOLS.sheets, SHEETS_CONFIG, custom)
+    const state = await openPage(page, { tool: TOOLS.sheets, files: before })
+    await page.locator('#btn-update-project-1').click()
+    await expect.poll(() => state.puts).toBe(1)
+    await expect
+      .poll(() => page.evaluate(() => projectWriteInFlight))
+      .toBe(false)
+    for (const name of ['appsscript', 'config', 'wrapper', 'page']) {
+      expect(state.files.find((f) => f.name === name)).toEqual(
+        before.find((f) => f.name === name)
+      )
+    }
+    const form = await openForm(page)
+    await field(form, 'sheetName').fill('Mine')
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('sheetName: "Mine"')
+  })
+
+  test('Save is refused while Update runs', async ({ page }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
+    })
+    const form = await openForm(page)
+    await field(form, 'sheetName').fill('Mine')
+    let release
+    state.holdPut = new Promise((resolve) => (release = resolve))
+    await page.locator('#btn-update-project-1').click()
+    await expect.poll(() => state.puts).toBe(1)
+    await form.locator('.btn-primary').click()
+    await expect(page.locator('.status-error')).toContainText(
+      'Another upload is running'
+    )
+    expect(state.puts).toBe(1)
+    release()
+    await expect
+      .poll(() => page.evaluate(() => projectWriteInFlight))
+      .toBe(false)
+    expect(sourceOf(state, 'config')).toBe(SHEETS_CONFIG)
+  })
+
+  test('a calendar ticked, saved, then unticked and saved is written', async ({
+    page,
+  }) => {
+    const state = await openPage(page, {
+      tool: TOOLS.briefing,
+      files: deployedFiles(TOOLS.briefing, BRIEFING_CONFIG),
+    })
+    const form = await openForm(page)
+    const box = form.locator('.cfg-calendar[value="work-cal"]')
+    await box.check()
+    await save(form)
+    expect(sourceOf(state, 'config')).not.toContain('work-cal')
+    await box.uncheck()
+    await save(form)
+    expect(sourceOf(state, 'config')).toContain('work-cal')
   })
 })

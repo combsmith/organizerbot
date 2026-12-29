@@ -2078,7 +2078,7 @@
       }
 
       // No input can hold a NUL character, so no field value equals this.
-      const PLACEHOLDER_BASELINE = '\u0000'
+      const UNSAVED_BASELINE = '\u0000'
 
       /** Shows the first saved config entry in a freshly rendered form. */
       function fillConfigForm(container, catalogId, entries) {
@@ -2106,7 +2106,7 @@
           // its baseline is a value no field can hold, so even clearing it saves.
           el.dataset.initial =
             hasPlaceholder && el.dataset.key === 'email'
-              ? PLACEHOLDER_BASELINE
+              ? UNSAVED_BASELINE
               : el.value
         }
         for (const el of container.querySelectorAll('.cfg-calendar')) {
@@ -2616,9 +2616,11 @@
           }
 
           // What was just saved is the new baseline, so changing a field back
-          // afterwards still counts as an edit.
+          // afterwards still counts as an edit. A sent field may not have been
+          // written (an unused schedule field is skipped), so it gets a baseline
+          // no field can hold: the next save sends it again.
           for (const el of form.querySelectorAll('.cfg-field')) {
-            el.dataset.initial = values[el.dataset.key] ?? el.dataset.initial
+            if (el.dataset.key in values) el.dataset.initial = UNSAVED_BASELINE
           }
 
           btn.textContent = '✅ Saved!'
@@ -2899,6 +2901,8 @@
 
       function isProjectCompatibleWithCatalog(catalogEntry, data) {
         if (!Array.isArray(data?.files)) return false
+        // Every real project has a manifest; a list without one was cut short.
+        if (!data.files.some((f) => f?.name === 'appsscript')) return false
         const codeFile = data.files.find((f) => f?.name === 'code')
         if (!codeFile) return false
         return !findConflictingCatalogOwner(catalogEntry, data)
@@ -3164,6 +3168,13 @@
             return
           }
           const data = await res.json()
+          if (!(data.files || []).some((f) => f.name === 'appsscript')) {
+            showStatus(
+              'error',
+              `❌ Project <code>${escapeHtml(scriptId)}</code> returned an incomplete file list.`
+            )
+            return
+          }
           const codeFile = (data.files || []).find((f) => f.name === 'code')
           if (!codeFile) {
             showStatus(
