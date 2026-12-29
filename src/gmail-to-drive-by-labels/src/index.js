@@ -487,17 +487,18 @@ function processLabelGroup(config, services, helperFns) {
   }
 
   // Each thread is prepended to the Doc, so process oldest first to leave the
-  // newest on top. Threads beyond batchSize keep the trigger label for the next run.
-  const threads = sortThreadsByLastMessageDate(labelledThreads).slice(
-    0,
-    getBatchSize(config)
-  )
+  // newest on top. batchSize counts successfully processed threads: a thread that
+  // fails is skipped for this run (and retried next run) without using up a batch
+  // slot, so persistent failures cannot starve newer threads. Threads beyond the
+  // batch keep the trigger label for the next run.
+  const threads = sortThreadsByLastMessageDate(labelledThreads)
+  const batchLimit = getBatchSize(config)
   console.log(
-    '[processLabelGroup] Processing the oldest',
-    threads.length,
+    '[processLabelGroup] Processing up to',
+    batchLimit,
     'of',
     labelledThreads.length,
-    'labelled threads'
+    'labelled threads, oldest first'
   )
 
   // 3. Open Destination Doc and Folder
@@ -523,7 +524,9 @@ function processLabelGroup(config, services, helperFns) {
 
   // 4. Process Emails
   let totalMessages = 0
+  let succeededThreads = 0
   threads.forEach((thread, threadIndex) => {
+    if (succeededThreads >= batchLimit) return
     try {
       const messages = thread.getMessages()
       const threadId = thread.getId()
@@ -723,6 +726,7 @@ function processLabelGroup(config, services, helperFns) {
       console.log('[processLabelGroup] Updating labels for thread')
       triggerLabel.removeFromThread(thread)
       if (processedLabel) processedLabel.addToThread(thread)
+      succeededThreads++
     } catch (e) {
       // Leave the trigger label on this thread so a later run retries it, and
       // carry on with the remaining threads and configurations.

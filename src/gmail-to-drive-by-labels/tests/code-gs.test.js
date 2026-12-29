@@ -221,6 +221,20 @@ describe.each([
     expect(services.archived.ids()).toEqual(['t2', 't3'])
   })
 
+  test('does not let a failing oldest thread use up the batch (batchSize 1)', () => {
+    const services = createServices([1, 2, 3])
+    breakAttachments(services.threads[0])
+    const config = { ...BASE_CONFIG, batchSize: 1 }
+
+    run(config, services)
+    run(config, services)
+    run(config, services)
+
+    expect(services.subjects()).toEqual(['Day 3', 'Day 2'])
+    expect(services.trigger.ids()).toEqual(['t1'])
+    expect(services.archived.ids()).toEqual(['t2', 't3'])
+  })
+
   test('is retried and saved once it stops failing', () => {
     const services = createServices([1, 2])
     const [message] = services.threads[0].getMessages()
