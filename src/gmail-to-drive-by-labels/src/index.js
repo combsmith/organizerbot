@@ -463,6 +463,19 @@ function findRenamedCopy(folder, fileName, blob, getFileHash) {
 }
 
 /**
+ * Rewrites the marker line of a thread copy, e.g. from a READY id to the
+ * finalised thread id.
+ */
+function renameThreadMarker(body, fromId, toId) {
+  const from = `[THREAD:${fromId}]`
+  body.getParagraphs().forEach((para) => {
+    if (para.getText().includes(from)) {
+      para.setText(`------------------------------[THREAD:${toId}]`)
+    }
+  })
+}
+
+/**
  * Processes a single configuration group (Label -> Doc + Folder).
  * Extracts threads from trigger label, processes them, and moves to processed label.
  * Handles at most config.batchSize threads per run, oldest first.
@@ -739,17 +752,24 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
         return lines
       })
 
-      // Write the new copy under a pending marker, and only swap it for the old
-      // copy once it is complete. A failure while writing removes what this
-      // attempt inserted and keeps the old copy; leftovers of an earlier failed
-      // attempt are cleared first.
+      // Write the new copy under a pending marker, mark it ready once complete,
+      // and only then swap it for the old copy. A failure while writing removes
+      // what this attempt inserted and keeps the old copy. Leftovers of an
+      // earlier incomplete attempt (PENDING) are cleared first; a complete copy
+      // left by a failed swap (READY) is kept until its replacement is complete.
       let pendingId = threadId + ':PENDING'
+      let readyId = threadId + ':READY'
       while (removeExistingThreadFromDoc(body, pendingId)) {
         // keep clearing until no leftover pending copy remains
       }
 
-      // Check for an old finalized copy before inserting the pending one, so
-      // new threads skip the full-document removal scan.
+      // A ready copy left by a failed swap is complete: treat it as an old copy.
+      if (typeof body.findText === 'function' && body.findText(readyId)) {
+        renameThreadMarker(body, readyId, threadId)
+      }
+
+      // Check for an old copy before inserting the pending one, so new threads
+      // skip the full-document removal scan.
       let hadOldCopy =
         typeof body.findText !== 'function' || !!body.findText(threadId)
 
@@ -761,6 +781,12 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       }
       let pendingSeparator = null
       try {
+        // Insert the marker first, so any failure leaves it identifiable. Later
+        // inserts go above it, keeping it the last line of this copy.
+        pendingSeparator = insert(
+          0,
+          '------------------------------[THREAD:' + pendingId + ']'
+        )
         messages.forEach((message, msgIndex) => {
           totalMessages++
           let text = messageTexts[msgIndex]
@@ -798,13 +824,9 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
             insert(currentIndex++, line)
           })
 
-          // Add separator - use thread separator for oldest message (first in sorted array)
-          if (msgIndex === 0) {
-            pendingSeparator = insert(
-              currentIndex++,
-              '------------------------------[THREAD:' + pendingId + ']'
-            )
-          } else {
+          // The oldest message is followed by the pending marker, which acts as its
+          // separator; the others get a plain one.
+          if (msgIndex > 0) {
             insert(currentIndex++, '------------------------------')
           }
 
@@ -839,8 +861,18 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
         throw writeError
       }
 
-      // The new copy is complete: swap it in for the old one.
-      if (hadOldCopy) removeExistingThreadFromDoc(body, threadId)
+      // The new copy is complete: mark it ready, swap it in for the old copy
+      // (and any ready copy a failed swap left), then finalise its marker.
+      if (pendingSeparator) {
+        pendingSeparator.setText(
+          '------------------------------[THREAD:' + readyId + ']'
+        )
+      }
+      if (hadOldCopy) {
+        while (removeExistingThreadFromDoc(body, threadId)) {
+          // clear the old copy, including any ready copy a failed swap left
+        }
+      }
       if (pendingSeparator) {
         pendingSeparator.setText(
           '------------------------------[THREAD:' + threadId + ']'

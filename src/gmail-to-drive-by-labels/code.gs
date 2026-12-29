@@ -632,11 +632,13 @@ function processLabelGroup(config, runStartTime) {
         return lines
       })
 
-      // Write the new copy under a pending marker, and only swap it for the old
-      // copy once it is complete. A failure while writing removes what this
-      // attempt inserted and keeps the old copy; leftovers of an earlier failed
-      // attempt are cleared first.
+      // Write the new copy under a pending marker, mark it ready once complete,
+      // and only then swap it for the old copy. A failure while writing removes
+      // what this attempt inserted and keeps the old copy. Leftovers of an
+      // earlier incomplete attempt (PENDING) are cleared first; a complete copy
+      // left by a failed swap (READY) is kept until its replacement is complete.
       var pendingId = threadId + ':PENDING'
+      var readyId = threadId + ':READY'
       while (
         body.findText(pendingId) &&
         removeExistingThreadFromDoc(body, pendingId)
@@ -644,8 +646,13 @@ function processLabelGroup(config, runStartTime) {
         // keep clearing until no leftover pending copy remains
       }
 
-      // Check for an old finalized copy before inserting the pending one, so
-      // new threads skip the full-document removal scan.
+      // A ready copy left by a failed swap is complete: treat it as an old copy.
+      if (typeof body.findText === 'function' && body.findText(readyId)) {
+        renameThreadMarker(body, readyId, threadId)
+      }
+
+      // Check for an old copy before inserting the pending one, so new threads
+      // skip the full-document removal scan.
       var hadOldCopy = !!body.findText(threadId)
 
       var inserted = []
@@ -656,6 +663,12 @@ function processLabelGroup(config, runStartTime) {
       }
       var pendingSeparator = null
       try {
+        // Insert the marker first, so any failure leaves it identifiable. Later
+        // inserts go above it, keeping it the last line of this copy.
+        pendingSeparator = insert(
+          0,
+          '------------------------------[THREAD:' + pendingId + ']'
+        )
         messages.forEach((message, msgIndex) => {
           totalMessages++
           var text = messageTexts[msgIndex]
@@ -693,13 +706,9 @@ function processLabelGroup(config, runStartTime) {
             insert(currentIndex++, line)
           })
 
-          // Add separator - use thread separator for oldest message (first in sorted array)
-          if (msgIndex === 0) {
-            pendingSeparator = insert(
-              currentIndex++,
-              '------------------------------[THREAD:' + pendingId + ']'
-            )
-          } else {
+          // The oldest message is followed by the pending marker, which acts as its
+          // separator; the others get a plain one.
+          if (msgIndex > 0) {
             insert(currentIndex++, '------------------------------')
           }
 
@@ -734,8 +743,18 @@ function processLabelGroup(config, runStartTime) {
         throw writeError
       }
 
-      // The new copy is complete: swap it in for the old one.
-      if (hadOldCopy) removeExistingThreadFromDoc(body, threadId)
+      // The new copy is complete: mark it ready, swap it in for the old copy
+      // (and any ready copy a failed swap left), then finalise its marker.
+      if (pendingSeparator) {
+        pendingSeparator.setText(
+          '------------------------------[THREAD:' + readyId + ']'
+        )
+      }
+      if (hadOldCopy) {
+        while (removeExistingThreadFromDoc(body, threadId)) {
+          // clear the old copy, including any ready copy a failed swap left
+        }
+      }
       if (pendingSeparator) {
         pendingSeparator.setText(
           '------------------------------[THREAD:' + threadId + ']'
@@ -768,6 +787,24 @@ function processLabelGroup(config, runStartTime) {
     '[processLabelGroup] Completed processing for:',
     config.triggerLabel
   )
+}
+
+/**
+ * Rewrites the marker line of a thread copy, e.g. from a READY id to the
+ * finalised thread id.
+ */
+function renameThreadMarker(body, fromId, toId) {
+  var from = '[THREAD:' + fromId + ']'
+  var n = body.getNumChildren()
+  for (var i = 0; i < n; i++) {
+    var child = body.getChild(i)
+    if (child.getType() === DocumentApp.ElementType.PARAGRAPH) {
+      var para = child.asParagraph()
+      if (para.getText().indexOf(from) !== -1) {
+        para.setText('------------------------------[THREAD:' + toId + ']')
+      }
+    }
+  }
 }
 
 /**

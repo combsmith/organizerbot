@@ -340,13 +340,14 @@ describe.each([
       const before = group.doc.texts()
       const failing = createThread('a', 1, [
         { subject: 'a newest', hour: 2 },
-        { subject: 'a oldest', hour: 1, failIndex: 0 },
+        { subject: 'a oldest', hour: 1, failIndex: 1 },
       ])
       failing.failRead = true
       group.trigger.addToThread(failing)
 
       run(world)
       expect(group.doc.texts()).toEqual(before)
+      expect(group.trigger.ids()).toEqual(['a'])
 
       group.trigger.removeFromThread(failing)
       group.trigger.addToThread(twoMessages('a', 1))
@@ -392,6 +393,39 @@ describe.each([
 
       group.doc.failInsertAt = null
       group.doc.failRemoveAt = null
+      run(world)
+      expectOneFullCopy(group)
+    })
+
+    test('a complete copy left by a failed finalisation survives a failed retry', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      const para = group.doc.body
+      const realInsert = para.insertParagraph
+      // fail the final setText of the first run: copy is complete but unfinalised
+      let armed = true
+      para.insertParagraph = (index, text) => {
+        const p = realInsert(index, text)
+        if (text.includes(':PENDING]')) {
+          const setText = p.setText
+          p.setText = (t) => {
+            if (armed && t.includes('[THREAD:a]')) throw new Error('setText')
+            setText(t)
+          }
+        }
+        return p
+      }
+
+      run(world)
+      expect(group.trigger.ids()).toEqual(['a'])
+      expect(subjects(group.doc)).toEqual(['a newest', 'a oldest'])
+
+      // retry fails at its first insert: the complete copy must remain
+      armed = false
+      group.doc.failInsertAt = group.doc.inserts + 1
+      run(world)
+      expect(subjects(group.doc)).toEqual(['a newest', 'a oldest'])
+
+      group.doc.failInsertAt = null
       run(world)
       expectOneFullCopy(group)
     })
