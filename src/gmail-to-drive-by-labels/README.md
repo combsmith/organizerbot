@@ -29,7 +29,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Content-Based De-duplication:**
 
-- Uses SHA-256 hashing (digital fingerprinting) to detect if a file is an exact duplicate of one already in the folder, even if the filename is different.
+- Uses SHA-256 hashing (digital fingerprinting) to detect if a file is an exact duplicate of one already in the folder that has the same filename. A file with the same content under a different name is saved again.
 
 **Safe Renaming:**
 
@@ -139,7 +139,7 @@ The script prevents duplicate thread content when new messages arrive on existin
 **Thread Order** (in document):
 
 - Threads are sorted by last message date and processed oldest-first
-- Since each thread is prepended, the newest thread ends up at the top
+- Since each thread is prepended, the newest thread within each run ends up at the top (an older thread labelled later goes on top of earlier runs)
 - Each run processes at most `batchSize` threads per configuration, starting with the oldest; the rest keep the trigger label for the next run
 - Sorting happens before processing to ensure consistent order regardless of Gmail API's return order
 
@@ -249,7 +249,7 @@ function getProcessConfig() {
 
 ### Rebuilding Documents
 
-> **Warning:** `rebuildAllDocs` clears the entire Google Doc. Any notes you added to it by hand are lost. Copy them elsewhere first.
+> **Warning:** Do not keep notes in this Doc. `rebuildAllDocs` clears the entire Doc, and a normal run also removes the old copy of any thread that is labelled again, back to the previous thread marker or the start of the Doc. That includes a note typed above it, and the newest thread (the one most likely to get a reply) is on top. Keep notes elsewhere.
 
 If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to regenerate documents with new processing rules:
 
@@ -285,7 +285,7 @@ The script uses regex patterns to clean the email body. It specifically looks fo
 
 To prevent excessive blank lines in the generated documents, the script normalizes line breaks:
 
-- **Behavior:** All consecutive newlines (2 or more) are replaced with a single newline.
+- **Behavior:** Runs of three or more consecutive newlines are replaced with two, so single blank lines between paragraphs are kept.
 - **Rationale:** When `insertParagraph()` inserts text into Google Docs, each `\n` character creates a paragraph break. Multiple consecutive newlines would create excessive blank lines, making documents unnecessarily long and harder to read.
 - **Impact:** Email signatures and formatted content appear compact without blank lines while preserving all content.
 

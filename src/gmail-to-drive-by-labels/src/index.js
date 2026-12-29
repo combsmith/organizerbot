@@ -524,195 +524,214 @@ function processLabelGroup(config, services, helperFns) {
   // 4. Process Emails
   let totalMessages = 0
   threads.forEach((thread, threadIndex) => {
-    const messages = thread.getMessages()
-    const threadId = thread.getId()
-    console.log(
-      '[processLabelGroup] Thread',
-      threadIndex + 1,
-      'has',
-      messages.length,
-      'messages, ID:',
-      threadId
-    )
-
-    // Remove existing thread content if it already exists in the document
-    removeExistingThreadFromDoc(body, threadId)
-
-    // Sort messages by date (oldest first) so when we prepend (insert at index 0),
-    // the newest messages end up at the top of the document
-    messages.sort(function (a, b) {
-      return a.getDate().getTime() - b.getDate().getTime()
-    })
-
-    messages.forEach((message, msgIndex) => {
-      totalMessages++
-      const subject = message.getSubject()
-      const rawContent = message.getPlainBody()
-
-      // Clean Content (removes replies, quote lines, and legal footers)
-      const cleanContent = getCleanBody(rawContent)
+    try {
+      const messages = thread.getMessages()
+      const threadId = thread.getId()
       console.log(
-        '[processLabelGroup] Cleaned content length:',
-        cleanContent.length,
-        'chars (from',
-        rawContent.length,
-        ')'
+        '[processLabelGroup] Thread',
+        threadIndex + 1,
+        'has',
+        messages.length,
+        'messages, ID:',
+        threadId
       )
 
-      const timestamp = message.getDate()
+      // Sort messages by date (oldest first) so when we prepend (insert at index 0),
+      // the newest messages end up at the top of the document
+      messages.sort(function (a, b) {
+        return a.getDate().getTime() - b.getDate().getTime()
+      })
 
-      Logger.log('Processing: ' + subject)
-      console.log(
-        '[processLabelGroup] Processing message',
-        msgIndex + 1,
-        ':',
-        subject
-      )
+      // Save attachments to Drive before touching the Doc, so a failure here
+      // cannot leave a partial copy of the thread in the Doc.
+      const attachmentLines = messages.map(function (message) {
+        const lines = []
+        // --- B. Save Attachments (CONTENT-BASED DEDUPLICATION) ---
+        const attachments = message.getAttachments()
+        console.log(
+          '[processLabelGroup] Found',
+          attachments.length,
+          'attachments'
+        )
+        if (attachments.length > 0) {
+          lines.push('[Attachments]:')
 
-      // --- A. Prepend Text to Doc (insert at top, newest first) ---
-      // Note: currentIndex starts at 0 for each message, so each new message
-      // is inserted at the top of the document, pushing previous content down.
-      // This ensures the most recent emails appear first.
-      let currentIndex = 0
-
-      const subjectText = 'Subject: ' + (subject || '(No Subject)')
-      const headingPara = body.insertParagraph(currentIndex++, subjectText)
-
-      // Try to set heading, fallback to bold if Doc is busy
-      try {
-        headingPara.setHeading(DocumentApp.ParagraphHeading.HEADING_3)
-      } catch (e) {
-        const style = {}
-        style[DocumentApp.Attribute.BOLD] = true
-        headingPara.setAttributes(style)
-      }
-
-      body.insertParagraph(currentIndex++, 'Date: ' + timestamp)
-      body.insertParagraph(currentIndex++, cleanContent)
-
-      // --- B. Save Attachments (CONTENT-BASED DEDUPLICATION) ---
-      const attachments = message.getAttachments()
-      console.log(
-        '[processLabelGroup] Found',
-        attachments.length,
-        'attachments'
-      )
-      if (attachments.length > 0) {
-        body.insertParagraph(currentIndex++, '[Attachments]:')
-
-        attachments.forEach((att, attIndex) => {
-          console.log(
-            '[processLabelGroup] Processing attachment',
-            attIndex + 1,
-            'of',
-            attachments.length,
-            ':',
-            att.getName()
-          )
-          let fileName = att.getName()
-          const newFileBlob = att.copyBlob()
-          let isDuplicate = false
-
-          // 1. Get all files in folder with this name
-          const existingFiles = folder.getFilesByName(fileName)
-          console.log(
-            '[processLabelGroup] Checking for existing files named:',
-            fileName
-          )
-
-          let existingCount = 0
-          while (existingFiles.hasNext()) {
-            existingCount++
-            const existingFile = existingFiles.next()
+          attachments.forEach((att, attIndex) => {
             console.log(
-              '[processLabelGroup] Comparing with existing file',
-              existingCount
+              '[processLabelGroup] Processing attachment',
+              attIndex + 1,
+              'of',
+              attachments.length,
+              ':',
+              att.getName()
+            )
+            let fileName = att.getName()
+            const newFileBlob = att.copyBlob()
+            let isDuplicate = false
+
+            // 1. Get all files in folder with this name
+            const existingFiles = folder.getFilesByName(fileName)
+            console.log(
+              '[processLabelGroup] Checking for existing files named:',
+              fileName
             )
 
-            // 2. Fast Fail: Compare sizes first
-            if (existingFile.getSize() === newFileBlob.getBytes().length) {
-              console.log('[processLabelGroup] Size match, checking hash')
+            let existingCount = 0
+            while (existingFiles.hasNext()) {
+              existingCount++
+              const existingFile = existingFiles.next()
+              console.log(
+                '[processLabelGroup] Comparing with existing file',
+                existingCount
+              )
 
-              // 3. Deep Check: Compare SHA-256 Hashes (The "Fingerprint")
-              const existingHash = getFileHash(existingFile.getBlob())
-              const newHash = getFileHash(newFileBlob)
+              // 2. Fast Fail: Compare sizes first
+              if (existingFile.getSize() === newFileBlob.getBytes().length) {
+                console.log('[processLabelGroup] Size match, checking hash')
 
-              if (existingHash === newHash) {
-                console.log(
-                  '[processLabelGroup] Hash match - duplicate detected'
-                )
-                isDuplicate = true
-                break // Stop checking, we found the twin
+                // 3. Deep Check: Compare SHA-256 Hashes (The "Fingerprint")
+                const existingHash = getFileHash(existingFile.getBlob())
+                const newHash = getFileHash(newFileBlob)
+
+                if (existingHash === newHash) {
+                  console.log(
+                    '[processLabelGroup] Hash match - duplicate detected'
+                  )
+                  isDuplicate = true
+                  break // Stop checking, we found the twin
+                } else {
+                  console.log(
+                    '[processLabelGroup] Hash mismatch - different content'
+                  )
+                }
               } else {
                 console.log(
-                  '[processLabelGroup] Hash mismatch - different content'
+                  '[processLabelGroup] Size mismatch - different file'
                 )
               }
+            }
+
+            if (isDuplicate) {
+              Logger.log('Skipping exact duplicate: ' + fileName)
+              console.log('[processLabelGroup] Skipping duplicate:', fileName)
+              lines.push('- [DUPLICATE SKIPPED] ' + fileName)
             } else {
-              console.log('[processLabelGroup] Size mismatch - different file')
+              // It's a new file (or a file with same name but different content)
+
+              // If name exists but content is different, rename to avoid overwrite
+              if (folder.getFilesByName(fileName).hasNext()) {
+                console.log(
+                  '[processLabelGroup] Name conflict detected, adding timestamp'
+                )
+                const timeTag = Utilities.formatDate(
+                  new Date(),
+                  Session.getScriptTimeZone(),
+                  '_HHmmss'
+                )
+                // Insert timestamp before the file extension
+                let newName = fileName.replace(/(\.[\w-]+)$/i, timeTag + '$1')
+                // Fallback if regex fails (files without extension)
+                if (newName === fileName) newName += timeTag
+
+                newFileBlob.setName(newName)
+                fileName = newName // Update for log
+                console.log('[processLabelGroup] Renamed to:', fileName)
+              }
+
+              console.log('[processLabelGroup] Saving new file:', fileName)
+              const file = folder.createFile(newFileBlob)
+              lines.push('- ' + file.getName())
+              console.log('[processLabelGroup] File saved successfully')
             }
-          }
+          })
+        }
+        return lines
+      })
 
-          if (isDuplicate) {
-            Logger.log('Skipping exact duplicate: ' + fileName)
-            console.log('[processLabelGroup] Skipping duplicate:', fileName)
-            body.insertParagraph(
-              currentIndex++,
-              '- [DUPLICATE SKIPPED] ' + fileName
-            )
-          } else {
-            // It's a new file (or a file with same name but different content)
+      // Remove existing thread content if it already exists in the document
+      removeExistingThreadFromDoc(body, threadId)
 
-            // If name exists but content is different, rename to avoid overwrite
-            if (folder.getFilesByName(fileName).hasNext()) {
-              console.log(
-                '[processLabelGroup] Name conflict detected, adding timestamp'
-              )
-              const timeTag = Utilities.formatDate(
-                new Date(),
-                Session.getScriptTimeZone(),
-                '_HHmmss'
-              )
-              // Insert timestamp before the file extension
-              let newName = fileName.replace(/(\.[\w-]+)$/i, timeTag + '$1')
-              // Fallback if regex fails (files without extension)
-              if (newName === fileName) newName += timeTag
+      messages.forEach((message, msgIndex) => {
+        totalMessages++
+        const subject = message.getSubject()
+        const rawContent = message.getPlainBody()
 
-              newFileBlob.setName(newName)
-              fileName = newName // Update for log
-              console.log('[processLabelGroup] Renamed to:', fileName)
-            }
-
-            console.log('[processLabelGroup] Saving new file:', fileName)
-            const file = folder.createFile(newFileBlob)
-            body.insertParagraph(currentIndex++, '- ' + file.getName())
-            console.log('[processLabelGroup] File saved successfully')
-          }
-        })
-      }
-
-      // Add separator - use thread separator for oldest message (first in sorted array)
-      const isOldestMessage = msgIndex === 0
-      if (isOldestMessage) {
-        const threadSeparator =
-          '------------------------------[THREAD:' + threadId + ']'
-        body.insertParagraph(currentIndex++, threadSeparator)
+        // Clean Content (removes replies, quote lines, and legal footers)
+        const cleanContent = getCleanBody(rawContent)
         console.log(
-          '[processLabelGroup] Added thread separator for thread:',
-          threadId
+          '[processLabelGroup] Cleaned content length:',
+          cleanContent.length,
+          'chars (from',
+          rawContent.length,
+          ')'
         )
-      } else {
-        body.insertParagraph(currentIndex++, '------------------------------')
-      }
 
-      // Pause briefly to allow Google Doc to save (prevents crash)
-      Utilities.sleep(500)
-    })
+        const timestamp = message.getDate()
 
-    // 5. Cleanup Labels
-    console.log('[processLabelGroup] Updating labels for thread')
-    triggerLabel.removeFromThread(thread)
-    if (processedLabel) processedLabel.addToThread(thread)
+        Logger.log('Processing: ' + subject)
+        console.log(
+          '[processLabelGroup] Processing message',
+          msgIndex + 1,
+          ':',
+          subject
+        )
+
+        // --- A. Prepend Text to Doc (insert at top, newest first) ---
+        // Note: currentIndex starts at 0 for each message, so each new message
+        // is inserted at the top of the document, pushing previous content down.
+        // This ensures the most recent emails appear first.
+        let currentIndex = 0
+
+        const subjectText = 'Subject: ' + (subject || '(No Subject)')
+        const headingPara = body.insertParagraph(currentIndex++, subjectText)
+
+        // Try to set heading, fallback to bold if Doc is busy
+        try {
+          headingPara.setHeading(DocumentApp.ParagraphHeading.HEADING_3)
+        } catch (e) {
+          const style = {}
+          style[DocumentApp.Attribute.BOLD] = true
+          headingPara.setAttributes(style)
+        }
+
+        body.insertParagraph(currentIndex++, 'Date: ' + timestamp)
+        body.insertParagraph(currentIndex++, cleanContent)
+
+        attachmentLines[msgIndex].forEach(function (line) {
+          body.insertParagraph(currentIndex++, line)
+        })
+
+        // Add separator - use thread separator for oldest message (first in sorted array)
+        const isOldestMessage = msgIndex === 0
+        if (isOldestMessage) {
+          const threadSeparator =
+            '------------------------------[THREAD:' + threadId + ']'
+          body.insertParagraph(currentIndex++, threadSeparator)
+          console.log(
+            '[processLabelGroup] Added thread separator for thread:',
+            threadId
+          )
+        } else {
+          body.insertParagraph(currentIndex++, '------------------------------')
+        }
+
+        // Pause briefly to allow Google Doc to save (prevents crash)
+        Utilities.sleep(500)
+      })
+
+      // 5. Cleanup Labels
+      console.log('[processLabelGroup] Updating labels for thread')
+      triggerLabel.removeFromThread(thread)
+      if (processedLabel) processedLabel.addToThread(thread)
+    } catch (e) {
+      // Leave the trigger label on this thread so a later run retries it, and
+      // carry on with the remaining threads and configurations.
+      console.error(
+        '[processLabelGroup] Failed to process thread, will retry next run:',
+        e && e.message
+      )
+      Logger.log('Error processing thread: ' + (e && e.message))
+    }
   })
   console.log('[processLabelGroup] Processed', totalMessages, 'total messages')
   console.log(
@@ -825,7 +844,7 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
     'threads processed'
   )
 
-  const threads = processedLabel.getThreads()
+  const threads = getAllThreads(processedLabel)
   console.log('[rebuildDoc] Found', threads.length, 'threads to move')
 
   // Process in batches, always from index 0 since we're removing items

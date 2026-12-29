@@ -194,3 +194,129 @@ describe.each([
     }
   )
 })
+
+describe.each([
+  ['code.gs', runCodeGs],
+  ['src/index.js', runIndexJs],
+])('a failing thread in %s', (_name, run) => {
+  /** Makes the thread's first message throw when its attachments are read. */
+  function breakAttachments(thread) {
+    const [message] = thread.getMessages()
+    message.getAttachments = () => {
+      throw new Error('attachment unavailable')
+    }
+    thread.getMessages = jest.fn(() => [message])
+  }
+
+  test('does not block newer threads or leave a partial copy in the Doc', () => {
+    const services = createServices([1, 2, 3])
+    breakAttachments(services.threads[0])
+
+    run(BASE_CONFIG, services)
+    run(BASE_CONFIG, services)
+    run(BASE_CONFIG, services)
+
+    expect(services.subjects()).toEqual(['Day 3', 'Day 2'])
+    expect(services.trigger.ids()).toEqual(['t1'])
+    expect(services.archived.ids()).toEqual(['t2', 't3'])
+  })
+
+  test('is retried and saved once it stops failing', () => {
+    const services = createServices([1, 2])
+    const [message] = services.threads[0].getMessages()
+    const original = message.getAttachments
+    breakAttachments(services.threads[0])
+
+    run(BASE_CONFIG, services)
+    message.getAttachments = original
+    run(BASE_CONFIG, services)
+
+    expect(services.trigger.ids()).toEqual([])
+    expect(services.subjects()).toEqual(['Day 1', 'Day 2'])
+  })
+
+  test('does not stop the next configuration', () => {
+    const services = createServices([1])
+    breakAttachments(services.threads[0])
+    const second = { ...BASE_CONFIG, triggerLabel: 'second' }
+    const secondThread = createDatedThread(9)
+    const secondLabel = createPagedLabel()
+    secondLabel.addToThread(secondThread)
+    const { GmailApp } = services.globals
+    const lookup = GmailApp.getUserLabelByName
+    GmailApp.getUserLabelByName = (name) =>
+      name === 'second' ? secondLabel : lookup(name)
+
+    run(BASE_CONFIG, services)
+    run(second, services)
+
+    expect(services.trigger.ids()).toEqual(['t1'])
+    expect(secondLabel.ids()).toEqual([])
+    expect(services.subjects()).toEqual(['Day 9'])
+  })
+})
+
+describe('rebuild of a processed label with more than 500 threads', () => {
+  function rebuildServices(count) {
+    const processed = createPagedLabel()
+    const trigger = createPagedLabel()
+    for (let i = 0; i < count; i++) processed.addToThread(createDatedThread(i))
+    const props = {}
+    return {
+      processed,
+      trigger,
+      props,
+      services: {
+        GmailApp: {
+          getUserLabelByName: (name) =>
+            name === BASE_CONFIG.triggerLabel ? trigger : processed,
+        },
+        DocumentApp: {
+          openById: () => ({ getBody: () => ({ setText: () => {} }) }),
+        },
+        PropertiesService: {
+          getUserProperties: () => ({
+            getProperty: (k) => (k in props ? props[k] : null),
+            setProperty: (k, v) => {
+              props[k] = v
+            },
+            deleteProperty: (k) => {
+              delete props[k]
+            },
+          }),
+        },
+      },
+    }
+  }
+
+  test('src/index.js moves every thread before reporting complete', () => {
+    const { processed, trigger, services } = rebuildServices(700)
+
+    const done = core.rebuildDoc({ ...BASE_CONFIG, batchSize: 600 }, services)
+    const done2 = core.rebuildDoc({ ...BASE_CONFIG, batchSize: 600 }, services)
+
+    expect(processed.ids()).toEqual([])
+    expect(trigger.ids()).toHaveLength(700)
+    expect([done, done2]).toEqual([false, true])
+  })
+
+  test('code.gs moves every thread before reporting complete', () => {
+    const { processed, trigger, services, props } = rebuildServices(700)
+    const context = vm.createContext({
+      ...services,
+      console: { log: () => {}, error: () => {} },
+      Logger: { log: () => {} },
+    })
+    vm.runInContext(fs.readFileSync(CODE_GS, 'utf8'), context)
+    const config = { ...BASE_CONFIG, batchSize: 600 }
+
+    const first = context.rebuildDoc(config)
+    const second = context.rebuildDoc(config)
+
+    expect(first).toBe(false)
+    expect(second).toBe(true)
+    expect(processed.ids()).toEqual([])
+    expect(trigger.ids()).toHaveLength(700)
+    expect(props).toEqual({})
+  })
+})
