@@ -293,7 +293,7 @@ describe('rollback of an insert that takes effect and then throws', () => {
   })
 
   test('a body that is another thread marker is indented, so a failed insert leaves nothing', () => {
-    const doc = makeDoc(3)
+    const doc = makeDoc(4)
     const thread = makeThread()
     const msg = thread.getMessages()[0]
     msg.getPlainBody = () => marker('other')
