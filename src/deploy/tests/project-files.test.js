@@ -448,6 +448,19 @@ b',
     expect(parseConfigSource(SHEETS, source)).toBeNull()
   })
 
+  test('reads exponent notation written by the formatter', () => {
+    const source = 'var SYNC_CONFIGS = [{ a: 1e-7, b: 1.5E+21, c: 2e3 }]'
+    expect(parseConfigSource(SHEETS, source).entries).toEqual(
+      evaluate(SHEETS, source)
+    )
+    const saved = applyFormToConfig(
+      SHEETS,
+      'var SYNC_CONFIGS = [{ custom: 0.0000001 }]',
+      { sheetName: 'Tab' }
+    )
+    expect(parseConfigSource(SHEETS, saved).entries[0].custom).toBe(1e-7)
+  })
+
   test('refuses a getProcessConfig that does more than return an array', () => {
     const source = 'function getProcessConfig() { log(); return [] }'
     expect(parseConfigSource(GMAIL, source)).toBeNull()
@@ -707,10 +720,14 @@ describe('deploy/index.html', () => {
           text
         )
       expect(block).not.toBeNull()
-      // Prettier wraps the more deeply indented copy differently.
+      // Prettier wraps the more deeply indented copy differently; whitespace
+      // inside string and regular-expression literals is kept so changed defaults are detected.
       return block[0]
         .replace(/^\s*(\/\/|\/?\*).*$/gm, '')
-        .replace(/\s+/g, '')
+        .replace(
+          /((?<=[(,=>:[!&|?{};]\s*|\breturn\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`)|\s+/g,
+          (_, literal) => literal || ''
+        )
         .replace(/,(?=[)\]}])/g, '')
     }
     expect(extract(page)).toBe(extract(readRepoFile('src/deploy/index.js')))

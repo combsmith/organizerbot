@@ -669,7 +669,7 @@ function parseConfigLiteral(source, masked, start) {
     while (/\s/.test(masked.charAt(pos))) pos++
   }
   const readToken = () => {
-    const token = /^-?[\w.$]*/.exec(masked.slice(pos))[0]
+    const token = /^-?[\w.$]*(?:(?<=\d[eE])[+-]\d+)?/.exec(masked.slice(pos))[0]
     if (!token) fail()
     pos += token.length
     return token
@@ -731,7 +731,7 @@ function parseConfigLiteral(source, masked, start) {
     const token = readToken()
     if (KEYWORDS.has(token)) return KEYWORDS.get(token)
     // A leading zero would be octal, so it is not read as decimal.
-    if (!/^-?(0|[1-9]\d*)(\.\d+)?$/.test(token)) fail()
+    if (!/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(token)) fail()
     return Number(token)
   }
 
