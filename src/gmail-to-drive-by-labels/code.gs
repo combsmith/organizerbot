@@ -644,6 +644,10 @@ function processLabelGroup(config, runStartTime) {
         // keep clearing until no leftover pending copy remains
       }
 
+      // Check for an old finalized copy before inserting the pending one, so
+      // new threads skip the full-document removal scan.
+      var hadOldCopy = !!body.findText(threadId)
+
       var inserted = []
       var insert = function (index, text) {
         var para = body.insertParagraph(index, text)
@@ -708,18 +712,30 @@ function processLabelGroup(config, runStartTime) {
           insert(0, '==============================')
         }
       } catch (writeError) {
+        // Remove what this attempt inserted, keeping the pending marker until
+        // everything else is gone so a failed removal stays identifiable and
+        // is cleared on the next attempt.
+        var rollbackOk = true
         inserted.forEach(function (para) {
+          if (para === pendingSeparator) return
           try {
             body.removeChild(para)
           } catch (ignored) {
-            // best effort: the next attempt clears any leftover pending copy
+            rollbackOk = false
           }
         })
+        if (pendingSeparator && rollbackOk) {
+          try {
+            body.removeChild(pendingSeparator)
+          } catch (ignored) {
+            // the next attempt clears the leftover pending copy
+          }
+        }
         throw writeError
       }
 
       // The new copy is complete: swap it in for the old one.
-      removeExistingThreadFromDoc(body, threadId)
+      if (hadOldCopy) removeExistingThreadFromDoc(body, threadId)
       if (pendingSeparator) {
         pendingSeparator.setText(
           '------------------------------[THREAD:' + threadId + ']'

@@ -382,6 +382,29 @@ describe.each([
       expectOneFullCopy(group)
     })
 
+    test('a failed rollback keeps the pending marker so a retry ends with one copy', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      group.doc.failInsertAt = 6
+      group.doc.failRemoveAt = 1
+
+      run(world)
+      expect(group.doc.texts().some((t) => t.includes(':PENDING]'))).toBe(true)
+
+      group.doc.failInsertAt = null
+      group.doc.failRemoveAt = null
+      run(world)
+      expectOneFullCopy(group)
+    })
+
+    test('a new thread skips the full-document removal scan', () => {
+      const { world, group } = setup(twoMessages('a', 1))
+      const spy = jest.spyOn(group.doc.body, 'getChild')
+      run(world)
+      // only the pending-copy clearing may traverse; nothing for a missing finalized copy
+      const callsNew = spy.mock.calls.length
+      expect(callsNew).toBe(0)
+    })
+
     test('a removal failure while swapping out the old copy is repaired', () => {
       const { world, group } = setup(twoMessages('a', 1))
       run(world)
