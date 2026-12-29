@@ -9,7 +9,7 @@ const { getCleanBody, getFileHash } = require('../../gas-utils')
 
 // A marker line is the whole paragraph: 30 dashes, then [THREAD:id].
 const THREAD_MARKER_PREFIX = '------------------------------[THREAD:'
-const THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\n]+\]$/
+const THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\]\r\n]+\]$/
 
 /**
  * Remove existing thread content from the document by finding the separator
@@ -445,9 +445,10 @@ function storeEmailsAndAttachments(configs, processLabelGroupFn) {
  * @param {string} fileName - Original attachment name
  * @param {Object} blob - Attachment blob
  * @param {Function} getFileHash - Returns the SHA-256 hash of a blob
+ * @param {{files: Array|null}} [folderIndex] - Per-run folder listing, filled on first use
  * @returns {Object|null} The matching saved file, or null
  */
-function findRenamedCopy(folder, fileName, blob, getFileHash) {
+function findRenamedCopy(folder, fileName, blob, getFileHash, folderIndex) {
   let extMatch = /(\.[\w\d_-]+)$/i.exec(fileName)
   let ext = extMatch ? extMatch[1] : ''
   let base = fileName.slice(0, fileName.length - ext.length)
@@ -457,9 +458,15 @@ function findRenamedCopy(folder, fileName, blob, getFileHash) {
   let pattern = new RegExp('^' + escape(base) + '_\\d{6}' + escape(ext) + '$')
   let size = blob.getBytes().length
   let newHash = null
-  let files = folder.getFiles()
-  while (files.hasNext()) {
-    let file = files.next()
+  let list = folderIndex && folderIndex.files
+  if (!list) {
+    list = []
+    const iter = folder.getFiles()
+    while (iter.hasNext()) list.push(iter.next())
+    if (folderIndex) folderIndex.files = list
+  }
+  for (let i = 0; i < list.length; i++) {
+    let file = list[i]
     if (!pattern.test(file.getName()) || file.getSize() !== size) continue
     if (newHash === null) newHash = getFileHash(blob)
     if (getFileHash(file.getBlob()) === newHash) return file
@@ -571,6 +578,8 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
     config.folderId
   )
   let doc, body, folder
+  // Folder listing for renamed-copy matching: read once, on the first conflict.
+  const folderIndex = { files: null }
   try {
     doc = DocumentApp.openById(config.docId)
     body = doc.getBody()
@@ -711,7 +720,8 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
                 folder,
                 fileName,
                 newFileBlob,
-                getFileHash
+                getFileHash,
+                folderIndex
               )
               if (renamedCopy) {
                 console.log('[processLabelGroup] Matches earlier renamed copy')
@@ -749,6 +759,7 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
 
               console.log('[processLabelGroup] Saving new file:', fileName)
               const file = folder.createFile(newFileBlob)
+              if (folderIndex.files) folderIndex.files.push(file)
               lines.push('- ' + file.getName())
               console.log('[processLabelGroup] File saved successfully')
             }
@@ -778,11 +789,8 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       let hadOldCopy =
         typeof body.findText !== 'function' || !!body.findText(threadId)
 
-      let inserted = []
       let insert = function (index, text) {
-        let para = body.insertParagraph(index, text)
-        inserted.push(para)
-        return para
+        return body.insertParagraph(index, text)
       }
       let pendingSeparator = null
       try {
@@ -844,24 +852,12 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
           insert(0, '==============================')
         }
       } catch (writeError) {
-        // Remove what this attempt inserted, keeping the pending marker until
-        // everything else is gone so a failed removal stays identifiable and
-        // is cleared on the next attempt.
-        let rollbackOk = true
-        inserted.forEach(function (para) {
-          if (para === pendingSeparator) return
-          try {
-            body.removeChild(para)
-          } catch (ignored) {
-            rollbackOk = false
-          }
-        })
-        if (pendingSeparator && rollbackOk) {
-          try {
-            body.removeChild(pendingSeparator)
-          } catch (ignored) {
-            // the next attempt clears the leftover pending copy
-          }
+        // Remove everything up to and including the pending marker, whether or
+        // not an insert that threw took effect.
+        try {
+          removeExistingThreadFromDoc(body, pendingId)
+        } catch (ignored) {
+          // the next attempt clears the leftover pending copy
         }
         throw writeError
       }

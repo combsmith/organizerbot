@@ -94,11 +94,10 @@ sequenceDiagram
 
         end
 
+        Script->>Doc: Insert separator with a pending thread ID marker (first)
         loop For each message (oldest to newest)
             Script->>Doc: Insert at top (prepend):<br/>- Subject<br/>- Date<br/>- Content<br/>- Attachment lines
-            alt Is oldest message in thread
-                Script->>Doc: Insert separator with a pending thread ID marker
-            else
+            opt Not the oldest message
                 Script->>Doc: Insert regular separator:<br/>------------------------------
             end
         end
@@ -283,7 +282,7 @@ To prevent excessive blank lines in the generated documents, the script normaliz
 
 - **Behavior:** Runs of three or more consecutive newlines are replaced with two, so single blank lines between paragraphs are kept.
 - **Rationale:** When `insertParagraph()` inserts text into Google Docs, each `\n` character creates a paragraph break. Multiple consecutive newlines would create excessive blank lines, making documents unnecessarily long and harder to read.
-- **Impact:** Email signatures and formatted content appear compact without blank lines while preserving all content.
+- **Impact:** Email signatures and formatted content appear compact, with at most one blank line between paragraphs, while preserving all content.
 
 **Example:**
 

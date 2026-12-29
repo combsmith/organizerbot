@@ -4,6 +4,38 @@
  * Reads settings from Config.gs
  */
 function storeEmailsAndAttachments() {
+  withScriptLock('storeEmailsAndAttachments', runStoreEmailsAndAttachments)
+}
+
+// Held while a run is in progress, so a nested call (rebuildAllDocs calling
+// rebuildDoc) neither blocks itself nor releases the lock early.
+var scriptLockHeld = false
+var SCRIPT_LOCK_WAIT_MS = 5000
+
+/**
+ * Runs fn while holding the script lock. If another run holds it, logs and
+ * returns without changing anything. The lock is always released.
+ */
+function withScriptLock(name, fn) {
+  // LockService always exists in Apps Script; the guard only covers hosts
+  // that do not provide it.
+  if (scriptLockHeld || typeof LockService === 'undefined') return fn()
+  var lock = LockService.getScriptLock()
+  if (!lock.tryLock(SCRIPT_LOCK_WAIT_MS)) {
+    console.log('[' + name + '] Another run holds the script lock; stopping')
+    Logger.log(name + ': another run is in progress, nothing changed')
+    return undefined
+  }
+  scriptLockHeld = true
+  try {
+    return fn()
+  } finally {
+    scriptLockHeld = false
+    lock.releaseLock()
+  }
+}
+
+function runStoreEmailsAndAttachments() {
   console.log('[storeEmailsAndAttachments] Starting email processing')
   var PROCESS_CONFIG = getProcessConfig()
   console.log(
@@ -45,7 +77,7 @@ function storeEmailsAndAttachments() {
 
 // A marker line is the whole paragraph: 30 dashes, then [THREAD:id].
 var THREAD_MARKER_PREFIX = '------------------------------[THREAD:'
-var THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\n]+\]$/
+var THREAD_MARKER_LINE = /^-{30}\[THREAD:[^\]\r\n]+\]$/
 
 /**
  * Remove existing thread content from the document by finding and deleting
@@ -137,6 +169,10 @@ function removeExistingThreadFromDoc(body, threadId) {
  * storeEmailsAndAttachments() to reprocess all emails into the freshly rebuilt documents.
  */
 function rebuildAllDocs() {
+  return withScriptLock('rebuildAllDocs', runRebuildAllDocs)
+}
+
+function runRebuildAllDocs() {
   console.log('[rebuildAllDocs] Starting rebuild process')
   var PROCESS_CONFIG = getProcessConfig()
   console.log(
@@ -180,6 +216,12 @@ function rebuildAllDocs() {
  * Returns true if completed, false if needs to continue in another execution.
  */
 function rebuildDoc(config) {
+  return withScriptLock('rebuildDoc', function () {
+    return runRebuildDoc(config)
+  })
+}
+
+function runRebuildDoc(config) {
   var MAX_EXECUTION_TIME = 4 * 60 * 1000 // 4 minutes (leaving 2 min buffer for 6 min limit)
   var BATCH_SIZE = getBatchSize(config) // Process threads in batches
   var startTime = new Date().getTime()
@@ -457,6 +499,8 @@ function processLabelGroup(config, runStartTime) {
     var doc = DocumentApp.openById(config.docId)
     var body = doc.getBody()
     var folder = DriveApp.getFolderById(config.folderId)
+    // Folder listing for renamed-copy matching: read once, on the first conflict.
+    var folderIndex = { files: null }
     console.log('[processLabelGroup] Successfully opened doc and folder')
   } catch (e) {
     Logger.log(
@@ -589,7 +633,12 @@ function processLabelGroup(config, runStartTime) {
             // A retry must also recognise the copy an earlier attempt saved
             // under a timestamped name, or each retry saves another copy.
             if (!isDuplicate && existingCount > 0) {
-              var renamedCopy = findRenamedCopy(folder, fileName, newFileBlob)
+              var renamedCopy = findRenamedCopy(
+                folder,
+                fileName,
+                newFileBlob,
+                folderIndex
+              )
               if (renamedCopy) {
                 console.log('[processLabelGroup] Matches earlier renamed copy')
                 isDuplicate = true
@@ -629,6 +678,7 @@ function processLabelGroup(config, runStartTime) {
 
               console.log('[processLabelGroup] Saving new file:', fileName)
               var file = folder.createFile(newFileBlob)
+              if (folderIndex.files) folderIndex.files.push(file)
               lines.push('- ' + file.getName())
               console.log('[processLabelGroup] File saved successfully')
             }
@@ -660,11 +710,8 @@ function processLabelGroup(config, runStartTime) {
       // skip the full-document removal scan.
       var hadOldCopy = !!body.findText(threadId)
 
-      var inserted = []
       var insert = function (index, text) {
-        var para = body.insertParagraph(index, text)
-        inserted.push(para)
-        return para
+        return body.insertParagraph(index, text)
       }
       var pendingSeparator = null
       try {
@@ -726,24 +773,13 @@ function processLabelGroup(config, runStartTime) {
           insert(0, '==============================')
         }
       } catch (writeError) {
-        // Remove what this attempt inserted, keeping the pending marker until
-        // everything else is gone so a failed removal stays identifiable and
-        // is cleared on the next attempt.
-        var rollbackOk = true
-        inserted.forEach(function (para) {
-          if (para === pendingSeparator) return
-          try {
-            body.removeChild(para)
-          } catch (ignored) {
-            rollbackOk = false
-          }
-        })
-        if (pendingSeparator && rollbackOk) {
-          try {
-            body.removeChild(pendingSeparator)
-          } catch (ignored) {
-            // the next attempt clears the leftover pending copy
-          }
+        // Remove everything up to and including the pending marker, whether or
+        // not an insert that threw took effect. A failed removal leaves the
+        // marker in place and the next attempt clears it.
+        try {
+          removeExistingThreadFromDoc(body, pendingId)
+        } catch (ignored) {
+          // the next attempt clears the leftover pending copy
         }
         throw writeError
       }
@@ -816,7 +852,7 @@ function renameThreadMarker(body, fromId, toId) {
  * Finds a file saved earlier under a timestamped name (name_HHmmss.ext) for the
  * same attachment name whose content matches the blob.
  */
-function findRenamedCopy(folder, fileName, blob) {
+function findRenamedCopy(folder, fileName, blob, folderIndex) {
   var extMatch = /(\.[\w\d_-]+)$/i.exec(fileName)
   var ext = extMatch ? extMatch[1] : ''
   var base = fileName.slice(0, fileName.length - ext.length)
@@ -826,9 +862,15 @@ function findRenamedCopy(folder, fileName, blob) {
   var pattern = new RegExp('^' + escape(base) + '_\\d{6}' + escape(ext) + '$')
   var size = blob.getBytes().length
   var newHash = null
-  var files = folder.getFiles()
-  while (files.hasNext()) {
-    var file = files.next()
+  var list = folderIndex && folderIndex.files
+  if (!list) {
+    list = []
+    var iter = folder.getFiles()
+    while (iter.hasNext()) list.push(iter.next())
+    if (folderIndex) folderIndex.files = list
+  }
+  for (var i = 0; i < list.length; i++) {
+    var file = list[i]
     if (!pattern.test(file.getName()) || file.getSize() !== size) continue
     if (newHash === null) newHash = getFileHash(blob)
     if (getFileHash(file.getBlob()) === newHash) return file
