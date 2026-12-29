@@ -1,4 +1,4 @@
-// @version 1.0.1
+// @version 1.0.2
 /**
  * Main function to trigger the processing of emails.
  * Reads settings from Config.gs
@@ -453,8 +453,21 @@ function processLabelGroup(config, runStartTime) {
       processedLabel = GmailApp.createLabel(processedLabelName)
       console.log('[processLabelGroup] Created label:', processedLabelName)
     } catch (e) {
-      Logger.log('Could not create label: ' + processedLabelName)
-      console.error('[processLabelGroup] Error creating label:', e.message)
+      // Without the archive label a saved thread would end up in neither label,
+      // so skip this configuration before anything is written.
+      Logger.log(
+        'Could not create label: ' +
+          processedLabelName +
+          '. Nothing was changed for ' +
+          triggerLabelName +
+          '; the next run will try again.'
+      )
+      console.error(
+        '[processLabelGroup] Error creating label, will try again next run:',
+        processedLabelName,
+        e && e.message
+      )
+      return
     }
   }
 
@@ -749,7 +762,10 @@ function processLabelGroup(config, runStartTime) {
           var currentIndex = 0
 
           var subjectText = 'Subject: ' + (subject ? subject : '(No Subject)')
-          var headingPara = insert(currentIndex++, subjectText)
+          var headingPara = insert(
+            currentIndex++,
+            indentMarkerLines(subjectText)
+          )
 
           // Try to set heading, fallback to bold if Doc is busy
           try {
@@ -764,7 +780,7 @@ function processLabelGroup(config, runStartTime) {
           insert(currentIndex++, text.cleanContent)
 
           attachmentLines[msgIndex].forEach(function (line) {
-            insert(currentIndex++, line)
+            insert(currentIndex++, indentMarkerLines(line))
           })
 
           // The oldest message is followed by the pending marker, which acts as its
@@ -819,7 +835,7 @@ function processLabelGroup(config, runStartTime) {
       console.log('[processLabelGroup] Updating labels for thread')
       // Add the archived label first: if that fails the thread keeps its trigger
       // label and is retried, rather than ending up in neither label.
-      if (processedLabel) processedLabel.addToThread(thread)
+      processedLabel.addToThread(thread)
       triggerLabel.removeFromThread(thread)
       succeededThreads++
     } catch (e) {

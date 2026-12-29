@@ -194,7 +194,10 @@ function processSingleAttachment(
   if (isDuplicateAttachment(existingFiles, newFileBlob)) {
     if (Logger) Logger.log('Skipping exact duplicate: ' + fileName)
     console.log('[processMessageToDoc] Skipping duplicate:', fileName)
-    body.insertParagraph(currentIndex++, '- [DUPLICATE SKIPPED] ' + fileName)
+    body.insertParagraph(
+      currentIndex++,
+      indentMarkerLines('- [DUPLICATE SKIPPED] ' + fileName)
+    )
   } else {
     const finalName = resolveAttachmentName(
       folder,
@@ -204,10 +207,24 @@ function processSingleAttachment(
     )
     console.log('[processMessageToDoc] Saving new file:', finalName)
     const file = folder.createFile(newFileBlob)
-    body.insertParagraph(currentIndex++, '- ' + file.getName())
+    body.insertParagraph(
+      currentIndex++,
+      indentMarkerLines('- ' + file.getName())
+    )
     console.log('[processMessageToDoc] File saved successfully')
   }
   return currentIndex
+}
+
+/**
+ * Indents any line of mail text that is exactly a thread marker, so it can
+ * never be mistaken for a real marker in the Doc.
+ *
+ * @param {string} text - Text about to be inserted in the Doc
+ * @returns {string} The text with marker lines indented by one space
+ */
+function indentMarkerLines(text) {
+  return text.replace(/^(-{30}\[THREAD:[^\]\r\n]+\])$/gm, ' $1')
 }
 
 /**
@@ -220,10 +237,6 @@ function processSingleAttachment(
  * @param {Object} options - Optional settings (DocumentApp, Utilities, Logger, Session for GAS)
  * @returns {number} Number of paragraphs inserted
  */
-function indentMarkerLines(text) {
-  return text.replace(/^(-{30}\[THREAD:[^\]\r\n]+\])$/gm, ' $1')
-}
-
 function processMessageToDoc(message, body, folder, options = {}) {
   const { DocumentApp, Utilities, Logger } = options
 
@@ -241,7 +254,10 @@ function processMessageToDoc(message, body, folder, options = {}) {
 
   // Insert subject
   const subjectText = 'Subject: ' + (subject || '(No Subject)')
-  const headingPara = body.insertParagraph(currentIndex++, subjectText)
+  const headingPara = body.insertParagraph(
+    currentIndex++,
+    indentMarkerLines(subjectText)
+  )
 
   // Try to set heading style (GAS only)
   if (DocumentApp) {
@@ -530,8 +546,21 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       processedLabel = GmailApp.createLabel(processedLabelName)
       console.log('[processLabelGroup] Created label:', processedLabelName)
     } catch (e) {
-      Logger.log('Could not create label: ' + processedLabelName)
-      console.error('[processLabelGroup] Error creating label:', e.message)
+      // Without the archive label a saved thread would end up in neither label,
+      // so skip this configuration before anything is written.
+      Logger.log(
+        'Could not create label: ' +
+          processedLabelName +
+          '. Nothing was changed for ' +
+          triggerLabelName +
+          '; the next run will try again.'
+      )
+      console.error(
+        '[processLabelGroup] Error creating label, will try again next run:',
+        processedLabelName,
+        e && e.message
+      )
+      return
     }
   }
 
@@ -823,7 +852,10 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
           let currentIndex = 0
 
           let subjectText = 'Subject: ' + (subject ? subject : '(No Subject)')
-          let headingPara = insert(currentIndex++, subjectText)
+          let headingPara = insert(
+            currentIndex++,
+            indentMarkerLines(subjectText)
+          )
 
           // Try to set heading, fallback to bold if Doc is busy
           try {
@@ -838,7 +870,7 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
           insert(currentIndex++, text.cleanContent)
 
           attachmentLines[msgIndex].forEach(function (line) {
-            insert(currentIndex++, line)
+            insert(currentIndex++, indentMarkerLines(line))
           })
 
           // The oldest message is followed by the pending marker, which acts as its
@@ -892,7 +924,7 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       console.log('[processLabelGroup] Updating labels for thread')
       // Add the archived label first: if that fails the thread keeps its trigger
       // label and is retried, rather than ending up in neither label.
-      if (processedLabel) processedLabel.addToThread(thread)
+      processedLabel.addToThread(thread)
       triggerLabel.removeFromThread(thread)
       succeededThreads++
     } catch (e) {
