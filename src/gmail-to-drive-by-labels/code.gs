@@ -341,9 +341,9 @@ function runRebuildDoc(config) {
   var state = rebuildState ? JSON.parse(rebuildState) : { phase: 'clear_doc' }
 
   if (state.phase === 'clear_doc') {
-    var hasArchivedThreads = processedLabel.getThreads(0, 1).length > 0
     console.log('[rebuildDoc] Clearing document:', config.docId)
     try {
+      var hasArchivedThreads = processedLabel.getThreads(0, 1).length > 0
       var doc = DocumentApp.openById(config.docId)
       var body = doc.getBody()
 

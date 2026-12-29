@@ -226,6 +226,26 @@ describe.each([
     expect(world.errors[0]).not.toContain('first-archived')
   })
 
+  test('a Gmail read failure on the archive label is handled like a clearing failure', () => {
+    const world = createWorld()
+    world.labels['first-archived'].getThreads = () => {
+      throw new Error('Gmail unavailable')
+    }
+
+    // code.gs rethrows clearing failures with context; src/index.js reports
+    // false so the caller retries. Either way the Doc is left untouched.
+    try {
+      script.rebuildDoc(world, FIRST)
+    } catch (e) {
+      expect(e.message).toMatch(/failed to clear document doc-1.*Gmail/)
+    }
+
+    expect(world.cleared).toEqual([])
+    expect(world.docs['doc-1']).toBe('saved text 1')
+    expect(world.props).toEqual({})
+    expect(world.errors.join('\n')).toMatch(/Error clearing document.*Gmail/)
+  })
+
   describe('when the archive label exists but has no threads', () => {
     const emptyArchive = () => {
       const world = createWorld()

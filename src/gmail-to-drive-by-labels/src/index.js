@@ -1068,7 +1068,8 @@ function hasContent(body) {
  *
  * @param {Object} config - Configuration object
  * @param {Object} DocumentApp - GAS DocumentApp service
- * @param {boolean} hasArchivedThreads - Whether any thread carries the archive label
+ * @param {Function} hasArchivedThreads - Returns whether any thread carries the archive
+ *   label; called inside the try so a Gmail read failure means "retry later"
  * @param {Object} progress - { properties, stateKey, state }: the user-properties
  *   store, the key rebuild state is persisted under, and the mutable state object
  * @returns {boolean|string} True if cleared successfully, false to retry later,
@@ -1086,7 +1087,7 @@ function clearRebuildDocument(
     const doc = DocumentApp.openById(config.docId)
     const body = doc.getBody()
 
-    if (!hasArchivedThreads && hasContent(body)) {
+    if (!hasArchivedThreads() && hasContent(body)) {
       console.error('[rebuildDoc] ' + nothingToRestoreMessage(config))
       return REBUILD_SKIPPED
     }
@@ -1230,7 +1231,7 @@ function rebuildDoc(config, services) {
     const cleared = clearRebuildDocument(
       config,
       DocumentApp,
-      processedLabel.getThreads(0, 1).length > 0,
+      () => processedLabel.getThreads(0, 1).length > 0,
       { properties, stateKey, state }
     )
     if (cleared !== true) {
