@@ -946,18 +946,22 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
   )
 }
 
+// Returned by rebuildDoc when the archive label is missing.
+const REBUILD_SKIPPED = 'skipped'
+
 /**
  * Rebuild all configured documents.
  *
  * @param {Array} configs - Array of configuration objects
  * @param {Function} rebuildDocFn - Function to rebuild a single doc
- * @returns {boolean} True if all completed, false if paused
+ * @returns {boolean} True if all completed, false if paused or any was skipped
  */
 function rebuildAllDocs(configs, rebuildDocFn) {
   console.log('[rebuildAllDocs] Starting rebuild process')
   console.log('[rebuildAllDocs] Rebuilding', configs.length, 'configurations')
 
   let completed = true
+  const skipped = []
   for (let i = 0; i < configs.length; i++) {
     const config = configs[i]
     console.log(
@@ -969,6 +973,10 @@ function rebuildAllDocs(configs, rebuildDocFn) {
       config.triggerLabel
     )
     const configCompleted = rebuildDocFn(config)
+    if (configCompleted === REBUILD_SKIPPED) {
+      skipped.push(config.triggerLabel)
+      continue
+    }
     if (!configCompleted) {
       console.log(
         '[rebuildAllDocs] Paused due to time constraints. Run rebuildAllDocs() again to continue.'
@@ -978,7 +986,14 @@ function rebuildAllDocs(configs, rebuildDocFn) {
     }
   }
 
-  if (completed) {
+  if (skipped.length > 0) {
+    console.error(
+      '[rebuildAllDocs] Skipped and not ready, fix the archive label before' +
+        ' running storeEmailsAndAttachments(): ' +
+        skipped.join(', ')
+    )
+    completed = false
+  } else if (completed) {
     console.log('[rebuildAllDocs] Rebuild preparation complete.')
     console.log(
       '[rebuildAllDocs] Now run storeEmailsAndAttachments() to reprocess all emails.'
@@ -1106,7 +1121,8 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
  *
  * @param {Object} config - Configuration object
  * @param {Object} services - GAS services object with GmailApp, DocumentApp, PropertiesService
- * @returns {boolean} True if completed, false if needs to continue in another execution
+ * @returns {boolean|string} True if completed, false if needs to continue in another
+ *   execution, REBUILD_SKIPPED if the archive label is missing (nothing is changed)
  */
 function rebuildDoc(config, services) {
   const { GmailApp, DocumentApp, PropertiesService } = services
@@ -1132,11 +1148,18 @@ function rebuildDoc(config, services) {
   }
 
   if (!processedLabel) {
-    console.log(
-      '[rebuildDoc] Processed label not found:',
-      processedLabelName,
-      '- nothing to unarchive'
-    )
+    // Clearing the Doc now would erase text that no thread could restore. Any
+    // saved state is kept, so an interrupted rebuild continues later.
+    const message =
+      'Archive label not found: ' +
+      processedLabelName +
+      '. The rebuild of ' +
+      triggerLabelName +
+      ' was skipped and nothing was changed. If the label was renamed, set' +
+      ' processedLabel to its current name. If it was deleted, create it again' +
+      ' and add it to the saved emails. Then run rebuildAllDocs() again.'
+    console.error('[rebuildDoc] ' + message)
+    return REBUILD_SKIPPED
   }
 
   // 2. Check if we need to clear the document (only on first run)
@@ -1152,7 +1175,7 @@ function rebuildDoc(config, services) {
   }
 
   // 3. Move emails from processed back to trigger label (batched)
-  if (state.phase === 'move_emails' && processedLabel) {
+  if (state.phase === 'move_emails') {
     const complete = moveProcessedThreads(
       { triggerLabel, processedLabel },
       properties,
