@@ -125,7 +125,7 @@ The retention tool has no preset because each of its rules is already a search t
 - On a legacy install it works exactly as it does today, writing to the log. On a safe install, setting it to `true` has the same effect as `DRY_RUN=true`.
 - The dry run that #734 forces after a profile switch follows the same rule.
 - `PROTECTED_DRIVE_FOLDERS` keeps its meaning: folders the ingester skips. It is the ingester's protection list, so `PROTECTED_SENDERS` and `PROTECTED_LABELS` do not apply there.
-- `FAMILY_EMAILS` still only steers the classifier's labelling. It protects nothing.
+- `FAMILY_EMAILS` keeps its existing job: the classifier's family shield returns `Family/Correspondence`, `Primary`, `keep` for matching threads, so they stay in the inbox. It is not part of the safety contract and does not protect against trash or archive in other paths, so the safety implementation must keep that shield as it is.
 
 **Behaviour with no setting of its own** follows `SAFETY_DEFAULTS`. Only safe installs get the journal and undo, the whole-thread age check in the retention tool, the classifier leaving every `Retention/*` label alone, and the separate purge trigger.
 
