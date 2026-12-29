@@ -900,15 +900,17 @@
           )
         // A `config` file whose declaration is hidden by a regular expression is
         // still the settings file; reading it is refused rather than adding another.
-        const hidden = scripts.find(
-          (f) =>
-            /^config$/i.test(f.name) &&
-            (f.source || '').includes(declaration.name) &&
-            maskNonCode(f.source || '').includes('/')
-        )
-        if (hidden) return hidden
+        // A readable declaration in another file wins over it.
+        const hidden = () =>
+          scripts.find(
+            (f) =>
+              /^config$/i.test(f.name) &&
+              (f.source || '').includes(declaration.name) &&
+              maskNonCode(f.source || '').includes('/')
+          )
         return (
           find(main) ||
+          hidden() ||
           (catalogId === 'calendar-to-sheets' ? find(legacy) : undefined)
         )
       }
@@ -1029,11 +1031,18 @@
         if (depth !== 0) return false
         if (/(^|[;},])\s*((var|let|const)\s+)?$/.test(before)) return true
         // A new line also ends a statement, unless a condition or `else` is open.
-        return (
-          /\n\s*((var|let|const)\s+)?$/.test(before) &&
-          !/(\)|\belse|\bdo)\s*$/.test(
-            before.replace(/\b(var|let|const)\s+$/, '')
-          )
+        if (!/\n\s*((var|let|const)\s+)?$/.test(before)) return false
+        const head = before.replace(/\b(var|let|const)\s+$/, '')
+        if (/(\belse|\bdo)\s*$/.test(head)) return false
+        if (!/\)\s*$/.test(head)) return true
+        // A `)` only opens a condition after if/while/for/with; `foo()` does not.
+        let open = head.lastIndexOf(')')
+        for (let level = 0; open >= 0; open--) {
+          if (head[open] === ')') level++
+          else if (head[open] === '(' && --level === 0) break
+        }
+        return !/\b(?:if|while|for|with)\s*(?:await\s*)?$/.test(
+          head.slice(0, open)
         )
       }
 

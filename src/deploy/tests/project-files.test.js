@@ -330,6 +330,40 @@ describe('parseConfigSource', () => {
     ])
   })
 
+  test.each([
+    ['var', "foo()\nvar SYNC_CONFIGS = [{ sheetName: 'a' }]"],
+    ['const', "foo()\nconst SYNC_CONFIGS = [{ sheetName: 'a' }]"],
+    ['a nested call', "foo(bar())\nvar SYNC_CONFIGS = [{ sheetName: 'a' }]"],
+    ['a loop-looking name', "xif()\nvar SYNC_CONFIGS = [{ sheetName: 'a' }]"],
+  ])('loads a declaration after a call statement (%s)', (_, source) => {
+    expect(parseConfigSource(SHEETS, source).entries).toEqual([
+      { sheetName: 'a' },
+    ])
+  })
+
+  test.each(['while (x)', 'for (;;)', 'if (f(x))', 'for await (y of z)'])(
+    'refuses a declaration after %s',
+    (head) => {
+      expect(
+        parseConfigSource(SHEETS, `${head}\nvar SYNC_CONFIGS = []`)
+      ).toBeNull()
+    }
+  )
+
+  test('findConfigFile prefers a readable declaration over a hidden Config file', () => {
+    const hidden = {
+      name: 'Config',
+      type: 'SERVER_JS',
+      source: `var x = /"/; var SYNC_CONFIGS = []; "`,
+    }
+    const readable = {
+      name: 'settings',
+      type: 'SERVER_JS',
+      source: 'var SYNC_CONFIGS = []',
+    }
+    expect(findConfigFile([hidden, readable], SHEETS)).toBe(readable)
+  })
+
   test('findConfigFile treats a Config file hiding its declaration behind a regex as the settings file', () => {
     const hidden = {
       name: 'Config',
