@@ -2708,6 +2708,18 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
         expect(noteOn('2026-02-18')).toBeFalsy()
       })
 
+      test('carries over no note when one old row is in the window and one is outside it', async () => {
+        ;['2026-01-20', '2026-02-10'].forEach((d) =>
+          addOccurrence(d, { id: 'once' })
+        )
+        await sync(['2026-01-01', '2026-02-28'])
+        sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+        calendar.__reset()
+        oneOff('2026-02-18', '10')
+        await sync(WINDOW)
+        expect(noteOn('2026-02-18')).toBeFalsy()
+      })
+
       test('keeps the note of the row with the same start', async () => {
         await syncSeries(['2026-02-03', '2026-02-10', '2026-02-17'])
         oneOff('2026-02-17', '10')
