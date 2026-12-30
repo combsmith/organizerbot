@@ -13,7 +13,7 @@ const CHECKPOINT_PREFIX = 'calendar_to_sheets_last_sync_'
 const DEFAULT_SYNC_WINDOW_MS = 365 * 24 * 60 * 60 * 1000 // 1 year in milliseconds
 const TAIL_MERGE_WINDOW_MS = 10 * 60 * 1000 // 10 minutes
 const DELETED_IDS_ALL = '*' // history unknown or too large: block all adoption
-const DELETED_IDS_MAX_LENGTH = 8000 // script properties hold about 9 KB
+const DELETED_IDS_MAX_BYTES = 8000 // script properties hold about 9 KB (bytes)
 // Column headings, in the same order as the values returned by eventToRowGAS
 const HEADER_ROW = [
   'id',
@@ -148,6 +148,19 @@ function loadDeletedIds(cfg) {
 }
 
 /**
+ * Length of a string in UTF-8 bytes (the property limit is in bytes, and IDs
+ * may hold non-ASCII characters).
+ */
+function utf8ByteLength(str) {
+  let bytes = 0
+  for (const ch of str) {
+    const cp = ch.codePointAt(0)
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+  }
+  return bytes
+}
+
+/**
  * Save the deleted-ID history with the checkpoint. A script property holds
  * about 9 KB, so an oversized history collapses to '*' (block all adoption).
  */
@@ -159,7 +172,7 @@ function saveDeletedIds(cfg, deletedIds) {
     return
   }
   let json = JSON.stringify([...deletedIds])
-  if (json.length > DELETED_IDS_MAX_LENGTH) {
+  if (utf8ByteLength(json) > DELETED_IDS_MAX_BYTES) {
     json = JSON.stringify([DELETED_IDS_ALL])
   }
   props.setProperty(key, json)
@@ -424,6 +437,8 @@ function _syncCalendarToSheetGAS(cfg, start, end, deletedIds) {
     }
   }
   console.log('[_syncCalendarToSheetGAS] Deleting rows:', toDelete.length)
+  // Save the history before deleting: a run killed mid-delete must not lose it
+  if (toDelete.length > 0 && deletedIds) saveDeletedIds(cfg, deletedIds)
   toDelete.sort((a, b) => b - a).forEach((r) => sheet.deleteRow(r))
   console.log('[_syncCalendarToSheetGAS] Sync complete')
 }

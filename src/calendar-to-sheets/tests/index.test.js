@@ -2894,6 +2894,72 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       expect(props.getProperty(key)).toBeNull()
     })
 
+    test('a run killed right after a delete keeps the deleted IDs for the retry', () => {
+      const range = ['2020-01-01', '2022-01-01']
+      ;['2020-12-20T09:00:00.000Z', '2021-02-03T09:00:00.000Z'].forEach(
+        seriesRow
+      )
+      code.syncCalendarToSheetGAS(...range)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      const realDelete = sheet.deleteRow
+      sheet.deleteRow = (r) => {
+        realDelete(r)
+        throw new Error('killed')
+      }
+      try {
+        expect(() => code.syncCalendarToSheetGAS(...range)).toThrow('killed')
+      } finally {
+        sheet.deleteRow = realDelete
+      }
+      code.syncCalendarToSheetGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-02-04T09:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('a resumed scheduled run loads the saved deleted IDs', () => {
+      const props = PropertiesService.getUserProperties()
+      props.setProperty(code.getDeletedIdsKey(undefined), '["once"]')
+      seriesRow('2021-02-03T09:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS('2021-01-01', '2021-03-01')
+      sheet.__getRows()[0][7] = 'old note'
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      props.setProperty(code.getDeletedIdsKey(undefined), '["once"]')
+      code.syncAllCalendarsToSheetsGAS('2021-01-01', '2021-03-01')
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('the saved deleted IDs are gone after a finished run that deleted rows', () => {
+      const props = PropertiesService.getUserProperties()
+      const key = code.getDeletedIdsKey(undefined)
+      ;['syncCalendarToSheetGAS', 'syncAllCalendarsToSheetsGAS'].forEach(
+        (fn) => {
+          calendar.__reset()
+          seriesRow('2021-02-03T09:00:00.000Z')
+          code[fn]('2021-01-01', '2021-03-01')
+          calendar.__reset()
+          code[fn]('2021-01-01', '2021-03-01')
+          expect(sheet.__getRows()).toHaveLength(0)
+          expect(props.getProperty(key)).toBeNull()
+        }
+      )
+    })
+
+    test('the size limit counts bytes, so long non-ASCII IDs collapse to the block-all marker', () => {
+      const props = PropertiesService.getUserProperties()
+      const key = code.getDeletedIdsKey(undefined)
+      const ids = new Set(
+        Array.from({ length: 120 }, (_, i) => `${i}`.padEnd(25, '日'))
+      )
+      expect(JSON.stringify([...ids]).length).toBeLessThan(8000)
+      code.saveDeletedIds(undefined, ids)
+      expect(props.getProperty(key)).toBe('["*"]')
+    })
+
     test('a one-off moved back to an earlier chunk still keeps its note', () => {
       const range = ['2020-12-12', '2022-01-01']
       oneOff('2021-12-12T10:00:00.000Z')
