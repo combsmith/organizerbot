@@ -38,7 +38,14 @@ Three tools can archive, relabel, rename, move or trash things that already exis
 | `drive-ai-ingester` ("the ingester")            | Drive files and folders         | Every 15 minutes                                       |
 | `gmail-retention-policy` ("the retention tool") | Mail                            | Every hour                                             |
 
-They share no way to preview, protect or undo. Two maintainer decisions constrain the fix:
+Some safety nets exist today:
+
+- **Trash.** The tools never delete mail or files for good. They move them to Trash, where the owner can restore them for about 30 days, unless the Trash is emptied sooner. Trash does not reverse other changes: archiving, labels, renames and moves.
+- **Dry run.** The ingester has one (`DRIVE_INGESTER_CLEANUP_DRY_RUN`), which writes its plan to the log and covers about 100 files. The classifier has dry runs for its manual audits (`runRealignmentAudit()`, `runDryRunAttachmentAudit()`), but not for its 5-minute run or its weekly purge. The retention tool has none.
+
+What is missing is one preview that works the same way in all three tools, shared protection rules, and an undo for changes that Trash does not cover.
+
+Two maintainer decisions constrain the fix:
 
 - New installs get safe defaults.
 - Existing installs keep today's behaviour after updating, unless their owner opts in.
@@ -47,7 +54,7 @@ Platform limits that shape the design:
 
 - Script Properties hold 9 KB per value and 500 KB per project. The ingester's pending queue already uses up to 400 KB.
 - A run may last 6 minutes. Triggers on a consumer account may run for 90 minutes a day in total.
-- Gmail and Drive delete trashed items for good after about 30 days.
+- Gmail and Drive keep trashed items for about 30 days. The owner can restore them until then; after that they are deleted for good.
 - The Apps Script API can write a project's files but not its Script Properties.
 - All `.gs` files in a project share one global scope.
 
@@ -438,7 +445,7 @@ Besides the settings in decision 1, the shared code writes these. All are small,
 - The three tools can be changed in parallel, because names, defaults, columns and rules are fixed here.
 - A new install changes nothing in the account until its owner turns `DRY_RUN` off (except a new pasted install with a hand-added trigger, which starts live; see Known gaps), and trashes nothing until they also turn `TRASH_ENABLED` on.
 - Existing installs stay as exposed as they are today until their owners opt in. Each README should explain how.
-- Undo exists only for safe installs, and only for 30 days.
+- `undoRun()` exists only for safe installs, and only for 30 days. On every install, the owner can still restore trashed mail and files from Trash by hand for about 30 days.
 - Each live change on a safe install costs extra time for Sheet writes, which counts towards the 90 minutes a day of trigger runtime. The pilot (#810) should measure it.
 - The Google behaviour described here comes from its documentation and has not been tried in a live project. #799 should confirm in one that a write is readable after `flush()`, and #800 what a triggered run does before the new scope is approved.
 
