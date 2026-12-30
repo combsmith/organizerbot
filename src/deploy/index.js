@@ -454,6 +454,7 @@ function buildManifest(timeZone) {
  */
 function getManifestTimeZone(files) {
   const manifest = files.find((f) => f.name === 'appsscript')
+  if (!manifest) return null
   try {
     return JSON.parse(manifest.source).timeZone || null
   } catch {
