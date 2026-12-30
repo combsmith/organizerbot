@@ -15,12 +15,17 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 **Flow:**
 
 1. Open `deploy/index.html` in browser
-2. Sign in with Google (OAuth via Google Identity Services)
-3. Select script(s) to deploy
-4. Click Deploy — creates GAS project with source files from GitHub
-5. Configure — interactive UI to select Gmail labels, calendars, Drive resources
-6. Configuration is written directly to `config.gs` in the user's GAS project
-7. User sets up time-based triggers in GAS editor
+2. Turn on the Google Apps Script API at [script.google.com/home/usersettings](https://script.google.com/home/usersettings) (off by default)
+3. Sign in with Google (OAuth via Google Identity Services)
+4. Select script(s) to deploy
+5. Click Deploy — creates a GAS project in the browser's time zone with source files from GitHub
+6. Configure — interactive UI to select Gmail labels, calendars, Drive resources
+7. Configuration is written directly to `config.gs` in the user's GAS project
+8. User runs `setup()` once in the GAS editor to create the hourly trigger
+
+**Deploying again:** Re-deploy and Update replace only `code.gs` and `setup.gs`. The project's `config.gs`, manifest (including its time zone) and any files the user added are kept. If the existing project cannot be read, Re-deploy stops without uploading anything.
+
+**Time zone:** Schedules run in the project's time zone, which the Configure form shows. If the browser does not report a usable zone, new projects use `Etc/UTC`. To change the zone of an existing project, use Project Settings in the GAS editor.
 
 **OAuth Scopes Required:**
 
@@ -35,8 +40,9 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 **Features:**
 
 - Inline Gmail label creation directly from the configuration UI
-- Multi-configuration support (multiple label/doc/folder sets per script)
-- Config persistence (loads existing config when re-opening)
+- Config persistence: Configure loads the saved values from the project's `config.gs`, and saving without edits changes nothing
+- Multiple configurations per script: the form edits the first entry in `config.gs` and keeps the others, which are edited in the GAS editor
+- A `config.gs` with custom code the form cannot read is left unchanged and must be edited in the GAS editor
 - Version detection and in-place updates
 - localStorage for idempotency tracking
 
