@@ -41,7 +41,7 @@ A robust Google Apps Script designed to automate the archiving of Gmail threads.
 
 **Label Management:**
 
-- Applies the "Archived" label and then removes the trigger label after processing, so a failed label step never leaves a thread in neither label. If the archive label does not exist and cannot be created, that configuration is skipped for the run before anything is written: the Doc, the folder and the labels stay as they are, the log names the label, and the next run tries again. Other configurations are still processed.
+- Applies the "Archived" label and then removes the trigger label after processing, so a failed label step never leaves a thread in neither label. A missing archive label is created only once an email is waiting under the trigger label. If it cannot be created, that configuration is skipped for the run before anything is written: the Doc, the folder and the labels stay as they are, the log names the label, and the next run tries again. Other configurations are still processed.
 
 > **Use a dedicated "save this" label.** After a thread is saved, the script removes the trigger label from it and adds the "archived" label (`processedLabel`). Do not use a label you want to keep on your mail as the `triggerLabel`.
 
@@ -58,9 +58,9 @@ sequenceDiagram
     participant Drive
 
     User->>Script: Trigger storeEmailsAndAttachments()
-    Script->>Gmail: Look up archive label, create it if missing<br/>(if that fails: skip this configuration until the next run)
     Script->>Gmail: Get threads with trigger label
-    Gmail-->>Script: Return threads (unordered)
+    Gmail-->>Script: Return threads (unordered; if none: stop here)
+    Script->>Gmail: Look up archive label, create it if missing<br/>(if that fails: skip this configuration until the next run)
 
     Script->>Script: Sort threads by last message date (oldest first)
     Script->>Script: Process threads oldest first until batchSize succeed<br/>(failed threads use no slot; stop near the time limit)
@@ -245,26 +245,33 @@ function getProcessConfig() {
 
 ### Rebuilding Documents
 
-> **Warning:** Do not keep notes in this Doc. `rebuildAllDocs` clears the entire Doc, and a normal run also removes the old copy of any thread that is labelled again, back to the previous thread marker or the start of the Doc. That includes a note typed above it, and the newest thread (the one most likely to get a reply) is on top. Keep notes elsewhere.
+> **Warning:** Do not keep notes in this Doc. `rebuildAllDocs` clears the entire Doc when there are archived emails to rebuild it from, and a normal run also removes the old copy of any thread that is labelled again, back to the previous thread marker or the start of the Doc. That includes a note typed above it, and the newest thread (the one most likely to get a reply) is on top. Keep notes elsewhere.
 
 If you've updated the cleaning logic (e.g., `getCleanBody` function) or want to regenerate documents with new processing rules:
 
 1. Select `rebuildAllDocs` from the function dropdown in the Apps Script toolbar.
 2. Click **Run** - this will:
-   - Clear all configured Google Docs
+   - Clear all configured Google Docs, except those of skipped configurations (see below)
    - Move all processed/archived emails back to their trigger labels
 3. If the log says the rebuild paused, run `rebuildAllDocs` again until it reports that preparation is complete.
-4. If the log lists skipped configurations, fix their archive labels (see below) and run `rebuildAllDocs` again.
+4. If the log lists skipped configurations, fix the problem logged for each (see below) and run `rebuildAllDocs` again.
 5. Then run `storeEmailsAndAttachments` to reprocess the emails with the updated logic, repeating until no threads have the trigger label.
 
-**Missing archive label:** If a configuration's archive label (`processedLabel`) does not exist, for example because it was renamed, deleted or misspelled in the settings, that configuration is skipped: its Doc, labels and saved rebuild progress stay as they are. The log names the label, the other configurations are still rebuilt, and the final message lists the skipped ones as not ready.
+**Skipped configurations:** A configuration is skipped when clearing its Doc could lose text. Nothing is changed for that configuration: its labels and saved rebuild progress stay as they are, and its Doc is not cleared for it. The log gives the reason, the other configurations are still rebuilt, and the final message lists the skipped ones as not ready. If two configurations share one Doc, rebuilding the other one still clears that Doc.
 
-- If the label was renamed, set `processedLabel` to its current name.
-- If it was deleted, create it again and add it to the saved emails.
+A configuration is skipped in two cases:
 
-If the label disappeared after the Doc was cleared, the next `rebuildAllDocs` continues where it stopped once the label is back.
+1. **A label is missing**, for example because it was renamed, deleted or misspelled in the settings. The log names each missing label.
+   - If a label was renamed, set `triggerLabel` or `processedLabel` to its current name.
+   - If the trigger label was deleted, create it again.
+   - If the archive label was deleted, create it again and add it to the saved emails.
+2. **The archive label has no emails, but the Doc is not empty**, so there is nothing to rebuild the Doc from.
+   - If the saved emails are under another label, set `processedLabel` to that label, or add the archive label to them.
+   - To clear the Doc on purpose, empty it by hand.
 
-Fix the label before `storeEmailsAndAttachments` runs again, and pause its automatic trigger until then: a normal run creates a missing archive label without any emails in it. A label that exists but is empty does not stop a rebuild, so the Doc would be cleared with nothing to put back.
+If a label disappeared after the Doc was cleared, the next `rebuildAllDocs` continues where it stopped once the label is back. A rebuild that has already cleared the Doc is not stopped by an empty archive label.
+
+Fix the archive label before `storeEmailsAndAttachments` runs again, and pause its automatic trigger until then. If emails are waiting under the trigger label, a normal run creates a missing archive label and files only those emails under it. The label is then no longer empty, so the next rebuild would clear the Doc and restore only the emails under that label.
 
 **Note:** The rebuild process moves (not copies) emails back to trigger labels, ensuring all emails are reprocessed exactly once with the latest logic while maintaining incremental processing to avoid script timeouts.
 

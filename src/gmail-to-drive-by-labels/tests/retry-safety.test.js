@@ -641,6 +641,28 @@ describe.each([
       expect(subjects(world.groups.t2.doc)).toEqual(['z newest', 'z oldest'])
     })
 
+    test('and no thread is waiting: the label is not created', () => {
+      const { world } = setup()
+      const state = withoutArchiveLabel(world)
+      state.canCreate = true
+
+      run(world)
+
+      expect(state.created).toBe(false)
+    })
+
+    test('and the trigger label is missing too: the label is not created', () => {
+      const { world } = setup()
+      const state = withoutArchiveLabel(world)
+      state.canCreate = true
+      world.globals.GmailApp.getUserLabelByName = () => null
+
+      run(world)
+
+      expect(state.created).toBe(false)
+      expect(state.logs).toEqual(['Trigger label not found: trigger'])
+    })
+
     test('and can be created on a later run: each waiting thread is saved once', () => {
       const { world, group } = setup(withFile(), twoMessages('b', 2))
       const state = withoutArchiveLabel(world)
