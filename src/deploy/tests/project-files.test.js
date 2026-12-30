@@ -502,6 +502,19 @@ describe('configToFormValues', () => {
     expect(configToFormValues(SHEETS, {}).sheetName).toBe('Sheet1')
   })
 
+  test('falsy but set values are kept, only unset or empty use the default', () => {
+    expect(configToFormValues(SHEETS, { sheetName: 0 }).sheetName).toBe('0')
+    expect(configToFormValues(SHEETS, { sheetName: false }).sheetName).toBe(
+      'false'
+    )
+    expect(configToFormValues(SHEETS, { sheetName: null }).sheetName).toBe(
+      'Sheet1'
+    )
+    expect(configToFormValues(SHEETS, { sheetName: '' }).sheetName).toBe(
+      'Sheet1'
+    )
+  })
+
   test('saved settings are shown trimmed', () => {
     expect(
       configToFormValues(SHEETS, { sheetName: ' Tab ', calendarId: 'cal-1' })

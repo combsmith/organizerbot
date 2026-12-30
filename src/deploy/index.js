@@ -833,7 +833,9 @@ function parseConfigSource(catalogId, source) {
 function configToFormValues(catalogId, entry) {
   const values = {}
   for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
-    values[field] = String(entry[key] || fallback).trim()
+    const saved = entry[key]
+    const isUnset = saved === undefined || saved === null || saved === ''
+    values[field] = String(isUnset ? fallback : saved).trim()
   }
   return values
 }

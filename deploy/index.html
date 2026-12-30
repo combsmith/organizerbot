@@ -648,6 +648,7 @@
       // exist, so their code must be recognised and never overwritten.
       const REMOVED_SCRIPTS = [
         {
+          id: 'calendar-to-briefing-doc',
           name: 'Calendar to Briefing Doc',
           triggerFn: 'generateWeeklyBriefing',
         },
@@ -1110,7 +1111,9 @@
       function configToFormValues(catalogId, entry) {
         const values = {}
         for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
-          values[field] = String(entry[key] || fallback).trim()
+          const saved = entry[key]
+          const isUnset = saved === undefined || saved === null || saved === ''
+          values[field] = String(isUnset ? fallback : saved).trim()
         }
         return values
       }
