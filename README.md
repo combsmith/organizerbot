@@ -53,7 +53,7 @@ Only the top-level runtime files in each script folder are needed — nested `sr
 6. **Schedule it:**
    - **Gmail AI Classifier**, **Drive AI Ingester**, and **Gmail Retention Policy** include self-installing trigger functions (`setupFiveMinuteTrigger()`, `setupFifteenMinuteDriveTrigger()`, and `createHourlyTrigger()`).
    - **Gmail to Drive By Labels**, **Calendar to Sheets**, and **Calendar to Briefing Doc**: open **Triggers** (clock icon) → **Add Trigger** → choose the main function (`storeEmailsAndAttachments`, `syncAllCalendarsToSheetsGAS`, or `generateWeeklyBriefing`) and a time-driven interval.
-   - If you already added a `scheduledCalendarSync` wrapper for **Calendar to Sheets**, you can keep it. Just keep a single trigger: before you schedule `syncAllCalendarsToSheetsGAS` or run the deployer's `setup` again, delete the wrapper's trigger.
+   - **Calendar to Sheets projects set up earlier:** first update `code.gs` to version 1.0.1 or later (click **Update** on the deployment page, or paste the current file). With older code, a trigger on `syncAllCalendarsToSheetsGAS` can silently do nothing. If you added a `scheduledCalendarSync` wrapper, you can keep it as long as it is in its own file; updating replaces `code.gs`, including a wrapper inside it. Keep only one trigger: before you schedule `syncAllCalendarsToSheetsGAS` or run the deployer's `setup` again, delete the wrapper's trigger.
 
 #### `clasp` install (optional, recommended for multi-file scripts)
 
@@ -101,7 +101,7 @@ Enable the **Google Apps Script API** in your Google account at [script.google.c
    - Use the **Google Drive Picker** (supports My Drive and Shared Drives) to select Docs, folders, and spreadsheets.
    - Choose calendars, recipient, frequency (`Weekly` or `Every N days`), day, and hour for **Calendar to Briefing Doc**.
    - Click **Save Configuration** to write `config.gs` directly to your project. Each card also provides **Update** (when a newer version is available) and a direct **Open in Apps Script ↗** link.
-5. **Activate the schedule** — the deployer uploads a `setup.gs` file containing `setup()` but does not run it automatically. Open the new project, select `setup` in the function dropdown, click **Run**, and approve Google's authorization prompt. This creates the hourly time-driven trigger; until you run it, nothing runs automatically.
+5. **Activate the schedule** — the deployer uploads a `setup.gs` file containing `setup()` but does not run it automatically. Open the new project, select `setup` in the function dropdown, click **Run**, and approve Google's authorization prompt. This creates the hourly time-driven trigger; until you run it, nothing runs automatically. Calendar to Sheets project from an earlier version? Click **Update** first ([see above](#browser-editor-steps)).
 
 > **Optional self-hosted installer (`gas-installer/`):** This repository also includes a standalone Apps Script Web App (`gas-installer/Code.gs`, `gas-installer/Index.html`, `gas-installer/appsscript.json`) that can deploy **Gmail to Drive By Labels** and **Calendar to Sheets** from GitHub. See [`docs/deployment-guide.md`](./docs/deployment-guide.md) for details.
 
