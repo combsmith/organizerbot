@@ -22,7 +22,6 @@
 | ------------------------ | ----------------------------------------- | ------------------------------- |
 | gmail-to-drive-by-labels | Archive Gmail → Google Doc + Drive folder | `storeEmailsAndAttachments()`   |
 | calendar-to-sheets       | Sync Calendar → Google Sheets             | `syncAllCalendarsToSheetsGAS()` |
-| calendar-to-briefing-doc | Weekly calendar briefing → email          | `generateWeeklyBriefing()`      |
 
 ## Generated Documentation
 
@@ -39,7 +38,6 @@
 - [AGENTS.md](../AGENTS.md) — AI agent coding conventions, test rules, repo layout
 - [src/gmail-to-drive-by-labels/README.md](../src/gmail-to-drive-by-labels/README.md) — Gmail archiving script docs
 - [src/calendar-to-sheets/README.md](../src/calendar-to-sheets/README.md) — Calendar sync script docs
-- [src/calendar-to-briefing-doc/README.md](../src/calendar-to-briefing-doc/README.md) — Calendar briefing script docs
 
 ## Getting Started
 

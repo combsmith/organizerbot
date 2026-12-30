@@ -304,11 +304,12 @@ test.describe('deploy index.html', () => {
     await expect(page.locator('#step3-card')).toBeVisible({ timeout: 10000 })
     await expect(page.locator('#btn-configure-drive-gmail-123')).toBeVisible()
     await expect(page.locator('#btn-configure-drive-sheets-456')).toBeVisible()
-    await expect(
-      page.locator('#btn-configure-drive-briefing-789')
-    ).toBeVisible()
-    // Step 2 should show 3 "Deployed" badges
-    await expect(page.locator('.deploy-badge')).toHaveCount(3)
+    // The page no longer offers this tool (#795), so its project gets no card
+    await expect(page.locator('#btn-configure-drive-briefing-789')).toHaveCount(
+      0
+    )
+    // Step 2 should show 2 "Deployed" badges
+    await expect(page.locator('.deploy-badge')).toHaveCount(2)
   })
 
   test('Step 3 stays hidden after sign-in when no projects in Drive', async ({
@@ -454,7 +455,7 @@ test.describe('deploy index.html', () => {
   test('script list is populated after sign-in', async ({ page }) => {
     await signIn(page)
     const checkboxes = page.locator('#script-list input[type="checkbox"]')
-    await expect(checkboxes).toHaveCount(3)
+    await expect(checkboxes).toHaveCount(2)
   })
 
   test('script list shows Gmail to Drive By Labels option', async ({
@@ -1051,69 +1052,6 @@ test.describe('deploy index.html', () => {
     await expect(form.locator('input[data-key="sheetName"]')).toBeVisible()
 
     await form.locator('input[data-key="spreadsheetId"]').fill('ss-123')
-    await form.locator('.btn-primary').click()
-    await expect(form.locator('.btn-primary')).toContainText('Saved')
-  })
-
-  test('calendar-to-briefing-doc config form renders all fields and saves', async ({
-    page,
-  }) => {
-    let projectIdCounter = 0
-    await page.route('https://raw.githubusercontent.com/**', async (route) => {
-      await route.fulfill({ status: 200, body: '// code' })
-    })
-    await page.route('https://script.googleapis.com/**', async (route) => {
-      const url = route.request().url()
-      const method = route.request().method()
-      if (method === 'POST' && url.endsWith('/projects')) {
-        projectIdCounter++
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            scriptId: `briefing-proj-${projectIdCounter}`,
-          }),
-        })
-      } else if (method === 'GET' && url.includes('/content')) {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            files: [
-              { name: 'appsscript', type: 'JSON', source: '{}' },
-              { name: 'config', type: 'SERVER_JS', source: '// config' },
-            ],
-          }),
-        })
-      } else if (method === 'PUT' && url.includes('/content')) {
-        await route.fulfill({ status: 200, body: '{}' })
-      } else if (method === 'GET' && url.includes('/projects/')) {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ scriptId: 'briefing-proj-1' }),
-        })
-      } else {
-        await route.continue()
-      }
-    })
-    await signIn(page)
-    await page
-      .locator('#script-list input[value="calendar-to-briefing-doc"]')
-      .click()
-    await page.locator('#btn-deploy').click()
-    await page.waitForSelector('.status-ok')
-
-    const configBtn = page.locator('[id^="btn-configure-briefing"]')
-    await configBtn.click()
-
-    const form = page.locator('[id^="config-form-briefing"]')
-    await expect(form.locator('[data-key="email"]')).toBeVisible()
-    await expect(form.locator('[data-key="subject"]')).toBeVisible()
-    await expect(form.locator('[data-key="frequency"]')).toBeVisible()
-    await expect(form.locator('[data-key="lookaheadDays"]')).toBeVisible()
-
-    await form.locator('[data-key="email"]').fill('user@test.com')
     await form.locator('.btn-primary').click()
     await expect(form.locator('.btn-primary')).toContainText('Saved')
   })
@@ -1762,7 +1700,7 @@ test.describe('deploy index.html', () => {
   test('script list uses checkboxes not radio buttons', async ({ page }) => {
     await expect(
       page.locator('#script-list input[type="checkbox"]')
-    ).toHaveCount(3)
+    ).toHaveCount(2)
     await expect(page.locator('#script-list input[type="radio"]')).toHaveCount(
       0
     )
@@ -2042,18 +1980,6 @@ test.describe('deploy index.html', () => {
     expect(capturedTitle).toBe('OrganizerBot – Gmail to Drive By Labels')
   })
 
-  test('briefing doc deploy success shows deployed status', async ({
-    page,
-  }) => {
-    await mockSuccessfulDeploy(page)
-    await signIn(page)
-    await page
-      .locator('#script-list input[value="calendar-to-briefing-doc"]')
-      .click()
-    await page.locator('#btn-deploy').click()
-    await expect(page.locator('.status-ok')).toContainText('deployed')
-  })
-
   // ── Background Drive/version lookup concurrency (#678) ────────────────────
 
   test('preserves checked scripts and keeps deploy button enabled when Drive lookup resolves after selection (#678)', async ({
@@ -2092,18 +2018,18 @@ test.describe('deploy index.html', () => {
     await signIn(page)
     await driveRequestStarted
 
-    const briefingCheckbox = page.locator(
-      '#script-list input[value="calendar-to-briefing-doc"]'
+    const sheetsCheckbox = page.locator(
+      '#script-list input[value="calendar-to-sheets"]'
     )
-    await briefingCheckbox.click()
-    await expect(briefingCheckbox).toBeChecked()
+    await sheetsCheckbox.click()
+    await expect(sheetsCheckbox).toBeChecked()
     await expect(page.locator('#btn-deploy')).toBeEnabled()
 
     resolveDriveLookup()
     // Observable effect of the Drive-triggered re-render
     await expect(page.locator('.deploy-badge').first()).toBeVisible()
 
-    await expect(briefingCheckbox).toBeChecked()
+    await expect(sheetsCheckbox).toBeChecked()
     await expect(page.locator('#btn-deploy')).toBeEnabled()
     await page.locator('#btn-deploy').click()
     await expect(page.locator('.status-ok')).toContainText('deployed')
@@ -2236,8 +2162,8 @@ test.describe('deploy index.html', () => {
           body: JSON.stringify({
             files: [
               {
-                id: 'existing-briefing-id',
-                name: 'Petry-Projects \u2013 Calendar to Briefing Doc',
+                id: 'existing-sheets-id',
+                name: 'Petry-Projects \u2013 Calendar to Sheets',
               },
             ],
           }),
@@ -2372,20 +2298,20 @@ test.describe('deploy index.html', () => {
     await signIn(page)
     await driveStarted
 
-    const briefingCheckbox = page.locator(
-      '#script-list input[value="calendar-to-briefing-doc"]'
+    const sheetsCheckbox = page.locator(
+      '#script-list input[value="calendar-to-sheets"]'
     )
     const gmailCheckbox = page.locator(
       '#script-list input[value="gmail-to-drive-by-labels"]'
     )
-    await briefingCheckbox.click()
-    await expect(briefingCheckbox).toBeChecked()
+    await sheetsCheckbox.click()
+    await expect(sheetsCheckbox).toBeChecked()
     await expect(page.locator('#btn-deploy')).toBeEnabled()
 
     resolveDriveLookup()
     await page.waitForFunction(() => window.__driveLookupsDone === 1)
 
-    await expect(briefingCheckbox).toBeChecked()
+    await expect(sheetsCheckbox).toBeChecked()
     await expect(page.locator('#btn-deploy')).toBeEnabled()
 
     // 2. Re-sign-in where Drive succeeds and version lookup fails with 500
@@ -2409,7 +2335,7 @@ test.describe('deploy index.html', () => {
     resolveVersionLookup()
     await page.waitForFunction(() => window.__versionChecksDone === 1)
 
-    await expect(briefingCheckbox).toBeChecked()
+    await expect(sheetsCheckbox).toBeChecked()
     await expect(gmailCheckbox).toBeChecked()
     await expect(page.locator('#btn-deploy')).toBeEnabled()
   })
@@ -3161,12 +3087,12 @@ test.describe('deploy index.html', () => {
   test('access token is unreachable from an injected script', async ({
     page,
   }) => {
-    const userinfo = page.waitForRequest((req) =>
-      req.url().includes('/oauth2/v2/userinfo')
+    const calendarList = page.waitForRequest((req) =>
+      req.url().includes('/calendar/v3/users/me/calendarList')
     )
     await signIn(page)
     // Control: the page itself does hold and use the token.
-    expect((await userinfo).headers().authorization).toBe(
+    expect((await calendarList).headers().authorization).toBe(
       'Bearer mock-access-token-xyz'
     )
 
@@ -3182,7 +3108,7 @@ test.describe('deploy index.html', () => {
             return realFetch(url, options)
           }
           const bare = typeof accessToken
-          await fetchUserEmail()
+          await fetchUserCalendars()
           await apiFetch(APPS_SCRIPT_API + '/projects/probe/content').catch(() => {})
 
           const seen = new Set()
@@ -3240,7 +3166,7 @@ test.describe('deploy index.html', () => {
       `,
     })
     await page.evaluate(async () => {
-      await fetchUserEmail()
+      await fetchUserCalendars()
     })
     expect(await page.evaluate(() => window.__protoLeaks)).toEqual([])
   })
@@ -3263,7 +3189,7 @@ test.describe('deploy index.html', () => {
       `,
     })
     await page.evaluate(async () => {
-      await fetchUserEmail()
+      await fetchUserCalendars()
     })
     expect(await page.evaluate(() => window.__iterLeaks)).toEqual([])
   })
@@ -3871,7 +3797,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: 'function generateWeeklyBriefing() {}',
+                source: 'function syncAllCalendarsToSheetsGAS() {}',
               },
             ],
           }),
@@ -3897,11 +3823,11 @@ test.describe('deploy index.html', () => {
       renderConfigCards([
         {
           scriptId: 'save-stale-id',
-          catalogId: 'calendar-to-briefing-doc',
+          catalogId: 'calendar-to-sheets',
           title: 'Test',
         },
       ])
-      toggleConfigForm('save-stale-id', 'calendar-to-briefing-doc')
+      toggleConfigForm('save-stale-id', 'calendar-to-sheets')
     })
     // The form appears once the saved config has loaded
     await page.waitForSelector('#config-form-save-stale-id .btn-primary')
@@ -3909,10 +3835,7 @@ test.describe('deploy index.html', () => {
       window.__oldBtn = document.querySelector(
         '#config-form-save-stale-id .btn-primary'
       )
-      window.__staleSave = saveConfig(
-        'save-stale-id',
-        'calendar-to-briefing-doc'
-      )
+      window.__staleSave = saveConfig('save-stale-id', 'calendar-to-sheets')
     })
     await putStarted
     await page.evaluate(() => {
@@ -3923,7 +3846,7 @@ test.describe('deploy index.html', () => {
       renderConfigCards([
         {
           scriptId: 'save-stale-id',
-          catalogId: 'calendar-to-briefing-doc',
+          catalogId: 'calendar-to-sheets',
           title: 'Test',
         },
       ])
@@ -4063,7 +3986,7 @@ test.describe('deploy index.html', () => {
     const legacyKey =
       'gmail-to-drive-by-labels\nPetry-Projects \u2013 Gmail to Drive By Labels'
     const otherKey =
-      'calendar-to-briefing-doc\nOrganizerBot \u2013 Calendar to Briefing Doc'
+      'calendar-to-sheets\nOrganizerBot \u2013 Calendar to Sheets'
     await page.evaluate(
       ({ lk, ok }) => {
         localStorage.setItem(

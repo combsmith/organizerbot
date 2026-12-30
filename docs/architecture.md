@@ -25,15 +25,15 @@ OrganizerBot (formerly the Google Apps Script Productivity Suite) is a collectio
                            ▼
 ┌─────────────────────────────────────────────────────────────┐
 │              User's Google Apps Script Environment            │
-│  ┌──────────────────┐ ┌──────────────────┐ ┌─────────────┐ │
-│  │ gmail-to-drive    │ │ calendar-to-     │ │ calendar-to-│ │
-│  │ -by-labels        │ │ sheets           │ │ briefing-doc│ │
-│  │                   │ │                  │ │             │ │
-│  │ code.gs           │ │ code.gs          │ │ code.gs     │ │
-│  │ config.gs         │ │ config.gs        │ │ config.gs   │ │
-│  └────────┬──────────┘ └────────┬─────────┘ └──────┬──────┘ │
-│           │                     │                    │        │
-│           ▼                     ▼                    ▼        │
+│  ┌──────────────────┐ ┌──────────────────┐                  │
+│  │ gmail-to-drive   │ │ calendar-to-     │                  │
+│  │ -by-labels       │ │ sheets           │                  │
+│  │                  │ │                  │                  │
+│  │ code.gs          │ │ code.gs          │                  │
+│  │ config.gs        │ │ config.gs        │                  │
+│  └────────┬─────────┘ └────────┬─────────┘                  │
+│           │                    │                            │
+│           ▼                    ▼                            │
 │  ┌─────────────────────────────────────────────────────┐    │
 │  │  Google Workspace APIs                               │    │
 │  │  GmailApp · DriveApp · DocumentApp · CalendarApp     │    │
@@ -84,7 +84,6 @@ OrganizerBot (formerly the Google Apps Script Productivity Suite) is a collectio
 
 - `getProcessConfig()` → array of label/doc/folder mappings (gmail-to-drive)
 - `SYNC_CONFIGS` → array of calendar/sheet mappings (calendar-to-sheets)
-- `BRIEFING_CONFIGS` → array of briefing settings (calendar-to-briefing-doc)
 
 **Rationale:** GAS has no `.env` files. Using code-as-config lets the deploy UI write config programmatically via the Apps Script API, while still being human-editable.
 
@@ -137,21 +136,6 @@ OrganizerBot (formerly the Google Apps Script Productivity Suite) is a collectio
 - **Event deletion scoping:** Only deletes rows for events within the sync time window, preserving historical data.
 
 **Google APIs used:** CalendarApp, SpreadsheetApp, PropertiesService
-
-### calendar-to-briefing-doc
-
-**Purpose:** Generate weekly calendar briefing emails with conflict detection.
-
-**Key mechanisms:**
-
-- **Schedule-aware:** `shouldRunNow()` checks current day/hour against configuration to determine if briefing should be generated. Designed for hourly trigger.
-- **Multi-calendar support:** Can aggregate events from all calendars or specific ones, with exclusion list.
-- **Conflict detection:** `detectConflicts()` identifies overlapping events and generates warnings.
-- **Calendar source labeling:** Tags events with their source calendar name.
-- **Rich formatting:** Groups events by day, formats with emoji indicators, includes location, description, and conflict warnings.
-- **Email delivery:** Sends formatted briefing via MailApp to configured recipients.
-
-**Google APIs used:** CalendarApp, MailApp, Session
 
 ## Authentication & Security
 

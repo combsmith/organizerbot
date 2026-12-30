@@ -49,15 +49,6 @@ organizerbot/
 │   │   └── tests/
 │   │       └── index.test.js            # Unit tests
 │   │
-│   ├── calendar-to-briefing-doc/        # Script: Weekly calendar briefing → email
-│   │   ├── code.gs                      # ★ GAS entry point (generateWeeklyBriefing)
-│   │   ├── config.gs                    # Configuration template (BRIEFING_CONFIGS array)
-│   │   ├── README.md                    # Script documentation
-│   │   ├── src/
-│   │   │   └── index.js                 # Testable logic (fetchEvents, detectConflicts, formatBriefing, etc.)
-│   │   └── tests/
-│   │       └── index.test.js            # Unit tests
-│   │
 │   └── deploy/                          # Deployment utility module
 │       ├── index.js                     # Script catalog, GAS project creation, Gmail label API
 │       └── tests/
@@ -115,12 +106,11 @@ organizerbot/
 
 ## Entry Points
 
-| Entry Point                                                        | Context            | Description                          |
-| ------------------------------------------------------------------ | ------------------ | ------------------------------------ |
-| `src/gmail-to-drive-by-labels/code.gs:storeEmailsAndAttachments()` | GAS trigger        | Main Gmail processing function       |
-| `src/gmail-to-drive-by-labels/code.gs:rebuildAllDocs()`            | GAS manual         | Rebuild all documents from scratch   |
-| `src/calendar-to-sheets/code.gs:syncAllCalendarsToSheetsGAS()`     | GAS trigger        | Sync all configured calendars        |
-| `src/calendar-to-sheets/code.gs:fullResyncCalendarToSheetGAS()`    | GAS manual         | Full historical resync               |
-| `src/calendar-to-briefing-doc/code.gs:generateWeeklyBriefing()`    | GAS hourly trigger | Check schedule and generate briefing |
-| `deploy/index.html`                                                | Browser            | Deployment and configuration UI      |
-| `gas-installer/Code.gs:doGet()`                                    | GAS web app        | Legacy installer web UI              |
+| Entry Point                                                        | Context     | Description                        |
+| ------------------------------------------------------------------ | ----------- | ---------------------------------- |
+| `src/gmail-to-drive-by-labels/code.gs:storeEmailsAndAttachments()` | GAS trigger | Main Gmail processing function     |
+| `src/gmail-to-drive-by-labels/code.gs:rebuildAllDocs()`            | GAS manual  | Rebuild all documents from scratch |
+| `src/calendar-to-sheets/code.gs:syncAllCalendarsToSheetsGAS()`     | GAS trigger | Sync all configured calendars      |
+| `src/calendar-to-sheets/code.gs:fullResyncCalendarToSheetGAS()`    | GAS manual  | Full historical resync             |
+| `deploy/index.html`                                                | Browser     | Deployment and configuration UI    |
+| `gas-installer/Code.gs:doGet()`                                    | GAS web app | Legacy installer web UI            |

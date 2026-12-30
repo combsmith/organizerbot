@@ -7,12 +7,10 @@ const {
   getScriptCatalog,
   resolveTimeZone,
   buildManifest,
-  getManifestTimeZone,
   buildDeployFiles,
   findConfigFile,
   hasComment,
   parseConfigSource,
-  isCalendarIncluded,
   configToFormValues,
   applyFormToConfig,
 } = require('../index')
@@ -21,14 +19,12 @@ const REPO_ROOT = path.join(__dirname, '..', '..', '..')
 const readRepoFile = (...parts) =>
   fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8')
 
-const BRIEFING = 'calendar-to-briefing-doc'
 const GMAIL = 'gmail-to-drive-by-labels'
 const SHEETS = 'calendar-to-sheets'
 
 /** Runs config source the way Apps Script would and returns its entries. */
 function evaluate(catalogId, source) {
   const result = {
-    [BRIEFING]: 'BRIEFING_CONFIGS',
     [GMAIL]: 'getProcessConfig()',
     [SHEETS]: 'SYNC_CONFIGS',
   }[catalogId]
@@ -46,7 +42,7 @@ describe('time zone', () => {
     (zone) => expect(resolveTimeZone(zone)).toBe(FALLBACK_TIME_ZONE)
   )
 
-  test('manifest carries the zone and reads back', () => {
+  test('manifest carries the zone', () => {
     const source = buildManifest('Asia/Tokyo')
     expect(JSON.parse(source)).toEqual({
       timeZone: 'Asia/Tokyo',
@@ -55,19 +51,6 @@ describe('time zone', () => {
       runtimeVersion: 'V8',
       executionApi: { access: 'MYSELF' },
     })
-    expect(getManifestTimeZone([{ name: 'appsscript', source }])).toBe(
-      'Asia/Tokyo'
-    )
-  })
-
-  test('unreadable or missing manifest has no zone', () => {
-    expect(getManifestTimeZone([])).toBeNull()
-    expect(
-      getManifestTimeZone([{ name: 'appsscript', source: '{}' }])
-    ).toBeNull()
-    expect(
-      getManifestTimeZone([{ name: 'appsscript', source: 'nope' }])
-    ).toBeNull()
   })
 })
 
@@ -96,7 +79,7 @@ describe('buildDeployFiles', () => {
       ['code', 'SERVER_JS'],
       ['config', 'SERVER_JS'],
     ])
-    expect(getManifestTimeZone(files)).toBe('Europe/Berlin')
+    expect(JSON.parse(files[0].source).timeZone).toBe('Europe/Berlin')
     expect(files[3].source).toBe('template')
   })
 
@@ -179,7 +162,6 @@ describe('settings kept in a file not named config', () => {
   })
 
   test.each([
-    [BRIEFING, 'var BRIEFING_CONFIGS = []'],
     [GMAIL, 'function getProcessConfig() { return [] }'],
     [SHEETS, 'var SYNC_CONFIGS = []'],
     [SHEETS, "var SPREADSHEET_ID = 'x'"],
@@ -204,8 +186,7 @@ describe('settings kept in a file not named config', () => {
     const helper = {
       name: 'Helper',
       type: 'SERVER_JS',
-      source:
-        'if (BRIEFING_CONFIGS === undefined) {}\nif (SYNC_CONFIGS == 1) {}',
+      source: 'if (SYNC_CONFIGS === undefined) {}\nif (SYNC_CONFIGS == 1) {}',
     }
     const real = {
       name: 'Config',
@@ -213,7 +194,6 @@ describe('settings kept in a file not named config', () => {
       source: 'var SYNC_CONFIGS = []',
     }
     expect(findConfigFile([manifest, helper], SHEETS)).toBeUndefined()
-    expect(findConfigFile([manifest, helper], BRIEFING)).toBeUndefined()
     expect(findConfigFile([manifest, helper, real], SHEETS)).toBe(real)
   })
 
@@ -318,13 +298,7 @@ describe('parseConfigSource', () => {
     expect(parseConfigSource(SHEETS, source)).toBeNull()
   })
 
-  test('refuses a briefing array and a getProcessConfig that are not top level', () => {
-    expect(
-      parseConfigSource(
-        BRIEFING,
-        "if (false) { var BRIEFING_CONFIGS = [{ recipient: 'a' }] }"
-      )
-    ).toBeNull()
+  test('refuses a getProcessConfig that is not top level', () => {
     expect(
       parseConfigSource(
         GMAIL,
@@ -393,7 +367,6 @@ describe('parseConfigSource', () => {
   })
 
   test.each([
-    [BRIEFING, 1],
     [GMAIL, 0],
     [SHEETS, 0],
   ])('reads the shipped %s template', (catalogId, count) => {
@@ -500,7 +473,7 @@ b',
   test('a file with no code has no entries', () => {
     const empty = { entries: [], span: null }
     expect(parseConfigSource(SHEETS, '// config')).toEqual(empty)
-    expect(parseConfigSource(BRIEFING, '')).toEqual(empty)
+    expect(parseConfigSource(GMAIL, '')).toEqual(empty)
   })
 
   test('reads the legacy Calendar to Sheets variables', () => {
@@ -520,149 +493,64 @@ b',
 
 describe('configToFormValues', () => {
   test('missing settings show the defaults the script uses', () => {
-    expect(configToFormValues(BRIEFING, {})).toEqual({
-      lookaheadDays: '7',
-      email: '',
-      subject: 'Weekly Briefing',
-      frequency: 'weekly',
-      triggerHour: '7',
-      triggerDay: 'MONDAY',
-      triggerInterval: '1',
+    expect(configToFormValues(GMAIL, {})).toEqual({
+      triggerLabel: '',
+      processedLabel: '',
+      docId: '',
+      folderId: '',
     })
     expect(configToFormValues(SHEETS, {}).sheetName).toBe('Sheet1')
   })
 
-  test('midnight and several recipients are shown', () => {
-    const values = configToFormValues(BRIEFING, {
-      scheduleHour: 0,
-      emailRecipients: ['a@example.com', 'b@example.com'],
-    })
-    expect(values.triggerHour).toBe('0')
-    expect(values.email).toBe('a@example.com, b@example.com')
-  })
-})
-
-describe('isCalendarIncluded', () => {
-  test('follows useAllCalendars, excludeCalendars and calendarId', () => {
-    const all = { useAllCalendars: true, excludeCalendars: ['b'] }
-    expect(isCalendarIncluded(all, { id: 'a' })).toBe(true)
-    expect(isCalendarIncluded(all, { id: 'b' })).toBe(false)
-    expect(isCalendarIncluded({ useAllCalendars: true }, { id: 'a' })).toBe(
-      true
-    )
-    expect(isCalendarIncluded({ calendarId: 'a' }, { id: 'a' })).toBe(true)
-    expect(isCalendarIncluded({ calendarId: 'a' }, { id: 'b' })).toBe(false)
-    const primary = { calendarId: 'primary' }
-    expect(isCalendarIncluded(primary, { id: 'a', primary: true })).toBe(true)
-    expect(isCalendarIncluded(primary, { id: 'b' })).toBe(false)
+  test('saved settings are shown trimmed', () => {
+    expect(
+      configToFormValues(SHEETS, { sheetName: ' Tab ', calendarId: 'cal-1' })
+    ).toEqual({ spreadsheetId: '', sheetName: 'Tab', calendarId: 'cal-1' })
   })
 })
 
 describe('applyFormToConfig', () => {
-  const savedBriefing = `// my notes
-var BRIEFING_CONFIGS = [
+  const savedSheets = `// my notes
+var SYNC_CONFIGS = [
   {
-    useAllCalendars: true,
-    excludeCalendars: ['hidden', 'work'],
-    emailRecipients: ['a@example.com', 'b@example.com'],
-    emailSubject: 'Digest',
-    lookaheadDays: 21,
-    scheduleFrequency: 'days',
-    scheduleIntervalDays: 4,
-    scheduleHour: 0,
+    spreadsheetId: 'sheet-1',
+    sheetName: 'Events',
+    calendarId: 'home',
+    tags: ['a', 'b'],
     custom: { keep: true },
   },
-  { useAllCalendars: false, calendarId: 'second' },
+  { spreadsheetId: 'sheet-2', calendarId: 'second' },
 ]
 function helper() {}
 `
-  const calendars = [
-    { id: 'home', checked: true },
-    { id: 'work', checked: false },
-  ]
 
   test.each([
-    [BRIEFING, savedBriefing, calendars],
+    [SHEETS, savedSheets],
     [
       GMAIL,
       "function getProcessConfig() {\n  return [{ triggerLabel: ' a ', batchSize: 5 }]\n}\n",
-      [],
     ],
-    [SHEETS, "var SYNC_CONFIGS = [{ spreadsheetId: 's' }]", []],
-    [SHEETS, "var SPREADSHEET_ID = 's'", []],
-    [GMAIL, readRepoFile('src', GMAIL, 'config.gs'), []],
-  ])('saving %s without edits changes nothing', (catalogId, source, cals) => {
+    [SHEETS, "var SYNC_CONFIGS = [{ spreadsheetId: 's' }]"],
+    [SHEETS, "var SPREADSHEET_ID = 's'"],
+    [GMAIL, readRepoFile('src', GMAIL, 'config.gs')],
+  ])('saving %s without edits changes nothing', (catalogId, source) => {
     const { entries } = parseConfigSource(catalogId, source)
     const values = configToFormValues(catalogId, entries[0] || {})
-    expect(applyFormToConfig(catalogId, source, values, cals)).toBe(source)
+    expect(applyFormToConfig(catalogId, source, values)).toBe(source)
   })
 
   test('an edit changes only that setting', () => {
-    const before = evaluate(BRIEFING, savedBriefing)
-    const values = configToFormValues(BRIEFING, before[0])
-    const result = applyFormToConfig(
-      BRIEFING,
-      savedBriefing,
-      { ...values, subject: "It's Monday" },
-      calendars
-    )
-    const [first, second] = evaluate(BRIEFING, result)
-    expect(first).toEqual({ ...before[0], emailSubject: "It's Monday" })
+    const before = evaluate(SHEETS, savedSheets)
+    const values = configToFormValues(SHEETS, before[0])
+    const result = applyFormToConfig(SHEETS, savedSheets, {
+      ...values,
+      sheetName: "It's Monday",
+    })
+    const [first, second] = evaluate(SHEETS, result)
+    expect(first).toEqual({ ...before[0], sheetName: "It's Monday" })
     expect(second).toEqual(before[1])
     expect(result).toContain('// my notes')
     expect(result).toContain('function helper() {}')
-  })
-
-  test('calendar edits keep exclusions the form could not list', () => {
-    const result = applyFormToConfig(BRIEFING, savedBriefing, {}, [
-      { id: 'home', checked: false },
-      { id: 'work', checked: true },
-    ])
-    expect(evaluate(BRIEFING, result)[0].excludeCalendars).toEqual([
-      'hidden',
-      'home',
-    ])
-  })
-
-  test('calendar edits convert a single-calendar entry', () => {
-    const source =
-      "var BRIEFING_CONFIGS = [{ useAllCalendars: false, calendarId: 'home' }]"
-    expect(applyFormToConfig(BRIEFING, source, {}, calendars)).toBe(source)
-    const result = applyFormToConfig(BRIEFING, source, {}, [
-      { id: 'home', checked: true },
-      { id: 'work', checked: true },
-      { id: 'other', checked: false },
-    ])
-    expect(evaluate(BRIEFING, result)).toEqual([
-      { useAllCalendars: true, excludeCalendars: ['other'] },
-    ])
-  })
-
-  test.each([
-    ['weekly', { scheduleDay: 'FRIDAY' }],
-    ['days', { scheduleIntervalDays: 3 }],
-  ])('writes a first %s briefing config', (frequency, schedule) => {
-    const result = applyFormToConfig(BRIEFING, '// config', {
-      email: 'a@example.com, b@example.com',
-      subject: '',
-      lookaheadDays: 'x',
-      frequency,
-      triggerHour: '0',
-      triggerDay: 'FRIDAY',
-      triggerInterval: '3',
-    })
-    expect(evaluate(BRIEFING, result)).toEqual([
-      {
-        useAllCalendars: true,
-        excludeCalendars: [],
-        lookaheadDays: 7,
-        emailRecipients: ['a@example.com', 'b@example.com'],
-        emailSubject: 'Weekly Briefing',
-        scheduleFrequency: frequency,
-        scheduleHour: 0,
-        ...schedule,
-      },
-    ])
   })
 
   test('writes the first Gmail config into the template', () => {
@@ -721,7 +609,6 @@ function helper() {}
   })
 
   test.each([
-    [BRIEFING, 'calendar-to-briefing-doc', { email: 'x@example.com' }],
     [GMAIL, 'gmail-to-drive-by-labels', { docId: 'doc' }],
     [SHEETS, 'calendar-to-sheets', { spreadsheetId: 'sheet' }],
   ])(
@@ -764,6 +651,17 @@ describe('deploy/index.html', () => {
         .replace(/,(?=[)\]}])/g, '')
     }
     expect(extract(page)).toBe(extract(readRepoFile('src/deploy/index.js')))
+  })
+
+  test('Calendar to Briefing Doc is in neither catalog (#795)', () => {
+    const literal = /const SCRIPT_CATALOG = (\[[\s\S]*?\n {6}\])/.exec(page)[1]
+    const pageCatalog = new Function(`return ${literal}`)()
+    for (const catalog of [getScriptCatalog(), pageCatalog]) {
+      expect(catalog.map((s) => [s.id, s.name])).toEqual([
+        [GMAIL, 'Gmail to Drive By Labels'],
+        [SHEETS, 'Calendar to Sheets'],
+      ])
+    }
   })
 
   test.each(getScriptCatalog().map((s) => s.id))(
