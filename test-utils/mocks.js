@@ -134,6 +134,8 @@ function createDocument(id = 'doc1') {
         paragraphs.length = 0
       },
       getParagraphs: () => paragraphs.slice(),
+      getText: () => paragraphs.map((p) => p.getText()).join('\n'),
+      getImages: () => [],
       getNumChildren: () => paragraphs.length,
       getChild: (index) => paragraphs[index],
       removeChild: (child) => {
