@@ -2602,6 +2602,9 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
         isRecurringEvent: () => false,
       })
 
+    const noteOn = (day) =>
+      sheet.__getRows().find((r) => r[2].startsWith(day))[7]
+
     test('a moved non-recurring event updates its row in place', async () => {
       oneOff('2026-02-10', '09')
       await sync(WINDOW)
@@ -2664,6 +2667,76 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
       expect(rows.find((r) => r[2].startsWith('2026-02-18'))[7]).toBeFalsy()
     })
 
+    test('a row outside the sync window is not paired with a new occurrence', async () => {
+      // Two years back: code.gs widens recent windows by a year
+      addOccurrence('2024-01-10')
+      await sync(['2024-01-01', '2024-01-31'])
+      sheet.__getRows()[0][7] = 'old note'
+      addOccurrence('2026-02-10')
+      await sync(WINDOW)
+      expect(starts()).toEqual(['2024-01-10', '2026-02-10'])
+      expect(noteOn('2024-01-10')).toBe('old note')
+      expect(noteOn('2026-02-10')).toBeFalsy()
+    })
+
+    test('one removed row is not paired when two occurrences are added', async () => {
+      addOccurrence('2026-02-10')
+      await sync(WINDOW)
+      sheet.__getRows()[0][7] = 'my note'
+      calendar.__reset()
+      addOccurrence('2026-02-11')
+      addOccurrence('2026-02-18')
+      await sync(WINDOW)
+      expect(starts()).toEqual(['2026-02-11', '2026-02-18'])
+      expect(noteOn('2026-02-11')).toBeFalsy()
+      expect(noteOn('2026-02-18')).toBeFalsy()
+    })
+
+    describe('a series made non-recurring', () => {
+      const syncSeries = async (days) => {
+        days.forEach((d) => addOccurrence(d, { id: 'once' }))
+        await sync(WINDOW)
+        days.forEach((d, i) => (sheet.__getRows()[i][7] = `note ${d}`))
+        calendar.__reset()
+      }
+
+      test('carries over no note when it also moved and several rows could match', async () => {
+        await syncSeries(['2026-02-03', '2026-02-10', '2026-02-17'])
+        oneOff('2026-02-18', '10')
+        await sync(WINDOW)
+        expect(starts()).toEqual(['2026-02-18'])
+        expect(noteOn('2026-02-18')).toBeFalsy()
+      })
+
+      test('carries over no note when one old row is in the window and one is outside it', async () => {
+        ;['2026-01-20', '2026-02-10'].forEach((d) =>
+          addOccurrence(d, { id: 'once' })
+        )
+        await sync(['2026-01-01', '2026-02-28'])
+        sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+        calendar.__reset()
+        oneOff('2026-02-18', '10')
+        await sync(WINDOW)
+        expect(noteOn('2026-02-18')).toBeFalsy()
+      })
+
+      test('keeps the note of the row with the same start', async () => {
+        await syncSeries(['2026-02-03', '2026-02-10', '2026-02-17'])
+        oneOff('2026-02-17', '10')
+        await sync(WINDOW)
+        expect(starts()).toEqual(['2026-02-17'])
+        expect(noteOn('2026-02-17')).toBe('note 2026-02-17')
+      })
+
+      test('keeps the note when it also moved and only one row could match', async () => {
+        await syncSeries(['2026-02-17'])
+        oneOff('2026-02-18', '10')
+        await sync(WINDOW)
+        expect(starts()).toEqual(['2026-02-18'])
+        expect(noteOn('2026-02-18')).toBe('note 2026-02-17')
+      })
+    })
+
     test('two occurrences that move past each other do not swap notes', async () => {
       addOccurrence('2026-02-10')
       addOccurrence('2026-02-17')
@@ -2722,6 +2795,183 @@ describe('trigger argument, header alignment and recurring events (#780)', () =>
     expect(sheet.__getRows()).toHaveLength(1)
     expect(sheet.__getRows()[0][2]).toBe('2020-06-01T09:00:00.000Z')
     expect(sheet.__getRows()[0][7]).toBe('my note')
+  })
+
+  describe('a non-recurring event does not adopt a row left over from deletions in earlier chunks', () => {
+    const oneOff = (iso) =>
+      calendar.__addEvent({
+        ...createCalendarEvent({
+          id: 'once',
+          title: 'One-off',
+          start: new Date(iso),
+          end: new Date(new Date(iso).getTime() + 30 * 60 * 1000),
+        }),
+        isRecurringEvent: () => false,
+      })
+    const seriesRow = (iso) =>
+      calendar.__addEvent(
+        createCalendarEvent({
+          id: 'once',
+          title: 'Series',
+          start: new Date(iso),
+          end: new Date(new Date(iso).getTime() + 30 * 60 * 1000),
+        })
+      )
+
+    test('explicit range: the one-off gets no note from the last old row', () => {
+      const range = ['2020-01-01', '2022-01-01']
+      ;[
+        '2020-12-13T09:00:00.000Z',
+        '2020-12-20T09:00:00.000Z',
+        '2021-02-03T09:00:00.000Z',
+      ].forEach(seriesRow)
+      code.syncCalendarToSheetGAS(...range)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      code.syncCalendarToSheetGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-02-04T09:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('scheduled sync: a 53-row weekly series leaves no wrong note', () => {
+      const range = ['2020-12-12', '2022-01-01']
+      const first = new Date('2020-12-13T10:00:00.000Z').getTime()
+      for (let i = 0; i < 53; i++) {
+        seriesRow(new Date(first + i * 7 * 86400000).toISOString())
+      }
+      code.syncAllCalendarsToSheetsGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(53)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-12-20T10:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-12-20T10:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('an interrupted run keeps the deleted-ID history for the resumed run', () => {
+      const range = ['2020-01-01', '2022-01-01']
+      ;[
+        '2020-12-13T09:00:00.000Z',
+        '2020-12-20T09:00:00.000Z',
+        '2021-02-03T09:00:00.000Z',
+      ].forEach(seriesRow)
+      code.syncCalendarToSheetGAS(...range)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      const realGetEvents = calendar.getEvents.bind(calendar)
+      let calls = 0
+      jest.spyOn(calendar, 'getEvents').mockImplementation((...a) => {
+        if (++calls === 2) throw new Error('timeout')
+        return realGetEvents(...a)
+      })
+      expect(() => code.syncCalendarToSheetGAS(...range)).toThrow('timeout')
+      calendar.getEvents.mockRestore()
+      // Resume from the checkpoint; the first chunk's deletions must be remembered
+      code.syncCalendarToSheetGAS(undefined, range[1])
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-02-04T09:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('the deleted-ID history is cleared when a run finishes, and falls back to blocking all adoption when unreadable or oversized', () => {
+      const props = PropertiesService.getUserProperties()
+      const key = code.getDeletedIdsKey(undefined)
+      props.setProperty(key, 'not json')
+      expect([...code.loadDeletedIds()]).toEqual(['*'])
+      code.saveDeletedIds(undefined, new Set(['x'.repeat(9000)]))
+      expect(props.getProperty(key)).toBe('["*"]')
+      code.saveDeletedIds(undefined, new Set(['a']))
+      expect([...code.loadDeletedIds()]).toEqual(['a'])
+      code.clearCheckpoint(undefined)
+      expect(props.getProperty(key)).toBeNull()
+      oneOff('2021-02-04T09:00:00.000Z')
+      code.syncCalendarToSheetGAS('2021-01-01', '2021-03-01')
+      expect(props.getProperty(key)).toBeNull()
+    })
+
+    test('a run killed right after a delete keeps the deleted IDs for the retry', () => {
+      const range = ['2020-01-01', '2022-01-01']
+      ;['2020-12-20T09:00:00.000Z', '2021-02-03T09:00:00.000Z'].forEach(
+        seriesRow
+      )
+      code.syncCalendarToSheetGAS(...range)
+      sheet.__getRows().forEach((r, i) => (r[7] = `note ${i}`))
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      const realDelete = sheet.deleteRow
+      sheet.deleteRow = (r) => {
+        realDelete(r)
+        throw new Error('killed')
+      }
+      try {
+        expect(() => code.syncCalendarToSheetGAS(...range)).toThrow('killed')
+      } finally {
+        sheet.deleteRow = realDelete
+      }
+      code.syncCalendarToSheetGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-02-04T09:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('a resumed scheduled run loads the saved deleted IDs', () => {
+      const props = PropertiesService.getUserProperties()
+      props.setProperty(code.getDeletedIdsKey(undefined), '["once"]')
+      seriesRow('2021-02-03T09:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS('2021-01-01', '2021-03-01')
+      sheet.__getRows()[0][7] = 'old note'
+      calendar.__reset()
+      oneOff('2021-02-04T09:00:00.000Z')
+      props.setProperty(code.getDeletedIdsKey(undefined), '["once"]')
+      code.syncAllCalendarsToSheetsGAS('2021-01-01', '2021-03-01')
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][7]).toBeFalsy()
+    })
+
+    test('the saved deleted IDs are gone after a finished run that deleted rows', () => {
+      const props = PropertiesService.getUserProperties()
+      const key = code.getDeletedIdsKey(undefined)
+      ;['syncCalendarToSheetGAS', 'syncAllCalendarsToSheetsGAS'].forEach(
+        (fn) => {
+          calendar.__reset()
+          seriesRow('2021-02-03T09:00:00.000Z')
+          code[fn]('2021-01-01', '2021-03-01')
+          calendar.__reset()
+          code[fn]('2021-01-01', '2021-03-01')
+          expect(sheet.__getRows()).toHaveLength(0)
+          expect(props.getProperty(key)).toBeNull()
+        }
+      )
+    })
+
+    test('the size limit counts bytes, so long non-ASCII IDs collapse to the block-all marker', () => {
+      const props = PropertiesService.getUserProperties()
+      const key = code.getDeletedIdsKey(undefined)
+      const ids = new Set(
+        Array.from({ length: 120 }, (_, i) => `${i}`.padEnd(25, '日'))
+      )
+      expect(JSON.stringify([...ids]).length).toBeLessThan(8000)
+      code.saveDeletedIds(undefined, ids)
+      expect(props.getProperty(key)).toBe('["*"]')
+    })
+
+    test('a one-off moved back to an earlier chunk still keeps its note', () => {
+      const range = ['2020-12-12', '2022-01-01']
+      oneOff('2021-12-12T10:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS(...range)
+      sheet.__getRows()[0][7] = 'my note'
+      calendar.__reset()
+      oneOff('2021-03-01T10:00:00.000Z')
+      code.syncAllCalendarsToSheetsGAS(...range)
+      expect(sheet.__getRows()).toHaveLength(1)
+      expect(sheet.__getRows()[0][2]).toBe('2021-03-01T10:00:00.000Z')
+      expect(sheet.__getRows()[0][7]).toBe('my note')
+    })
   })
 
   test('syncCalendarToSheet ignores start and end values that are not dates', async () => {
