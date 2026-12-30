@@ -473,6 +473,19 @@ b',
     expect(parseConfigSource(SHEETS, saved).entries[0].custom).toBe(1e-7)
   })
 
+  test('reads back values containing backslashes unchanged', () => {
+    for (const sheetName of ['C:\\users\\x', 'Team \\xmas']) {
+      const saved = applyFormToConfig(
+        SHEETS,
+        'var SYNC_CONFIGS = [{ custom: 1 }]',
+        { sheetName }
+      )
+      expect(parseConfigSource(SHEETS, saved).entries[0].sheetName).toBe(
+        sheetName
+      )
+    }
+  })
+
   test('refuses a number too large to save back', () => {
     expect(
       parseConfigSource(SHEETS, 'var SYNC_CONFIGS = [{ a: 1e999 }]')

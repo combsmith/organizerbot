@@ -454,10 +454,8 @@ function buildManifest(timeZone) {
  */
 function getManifestTimeZone(files) {
   const manifest = files.find((f) => f.name === 'appsscript')
-  if (!manifest) return null
   try {
-    const tz = JSON.parse(manifest.source).timeZone
-    return typeof tz === 'string' ? tz : null
+    return JSON.parse(manifest.source).timeZone || null
   } catch {
     return null
   }
@@ -702,13 +700,6 @@ function parseConfigLiteral(source, masked, start) {
     const end = masked.indexOf(quote, pos + 1)
     const raw = source.slice(pos + 1, end)
     if (end < 0 || (quote === '`' && raw.includes('${'))) fail()
-    // Reject malformed Unicode and hex escapes that would be misread.
-    if (
-      /\\u(?!\{[\da-fA-F]+\}|[\da-fA-F]{4})(?!$)|\\x(?![\da-fA-F]{2}(?![\da-fA-F]))/.test(
-        raw
-      )
-    )
-      fail()
     pos = end + 1
     return raw.replace(
       /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|([1-9]|0(?=\d))|(\r\n|[\s\S]))/g,
