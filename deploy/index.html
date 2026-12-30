@@ -2576,14 +2576,20 @@
         const codeFile = data.files.find((f) => f?.name === 'code')
         if (!codeFile) return null
         const source = String(codeFile.source || '')
-        const otherOwner = [...SCRIPT_CATALOG, ...REMOVED_SCRIPTS].find(
+        // A removed tool's project is never reusable, even if its code also
+        // mentions the selected tool's trigger.
+        const removedOwner = REMOVED_SCRIPTS.find(
           (other) =>
             other.id !== catalogEntry.id && source.includes(other.triggerFn)
         )
-        if (otherOwner && !source.includes(catalogEntry.triggerFn)) {
-          return otherOwner
-        }
-        return null
+        if (removedOwner) return removedOwner
+        if (source.includes(catalogEntry.triggerFn)) return null
+        return (
+          SCRIPT_CATALOG.find(
+            (other) =>
+              other.id !== catalogEntry.id && source.includes(other.triggerFn)
+          ) || null
+        )
       }
 
       function isProjectCompatibleWithCatalog(catalogEntry, data) {

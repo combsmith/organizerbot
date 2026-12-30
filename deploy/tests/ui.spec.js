@@ -754,6 +754,46 @@ test.describe('deploy index.html', () => {
     expect(stored || '{}').not.toContain('wrong-type-id')
   })
 
+  test('link existing project refuses a removed tool project that also mentions the selected trigger', async ({
+    page,
+  }) => {
+    await page.route('https://script.googleapis.com/**', async (route) => {
+      if (
+        route.request().url().includes('/projects/mixed-removed-id/content')
+      ) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            files: [
+              { name: 'appsscript', type: 'JSON', source: '{}' },
+              {
+                name: 'code',
+                type: 'SERVER_JS',
+                source:
+                  'function generateWeeklyBriefing() {}\n' +
+                  'function storeEmailsAndAttachments() {}',
+              },
+            ],
+          }),
+        })
+      } else {
+        await route.continue()
+      }
+    })
+    await signIn(page)
+    await page.evaluate(() => {
+      document.getElementById('recover-catalog-id').value =
+        'gmail-to-drive-by-labels'
+      document.getElementById('recover-script-id').value =
+        'https://script.google.com/home/projects/mixed-removed-id/edit'
+    })
+    await page.evaluate(() => window.linkExistingProject())
+    await expect(page.locator('.status-error')).toContainText(
+      'Calendar to Briefing Doc'
+    )
+  })
+
   test('ignores a stored deployment whose content has no code file', async ({
     page,
   }) => {
