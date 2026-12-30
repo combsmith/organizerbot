@@ -2954,9 +2954,6 @@
         if (!Array.isArray(data?.files)) return false
         // Every real project has a manifest; a list without one was cut short.
         if (!data.files.some((f) => f?.name === 'appsscript')) return false
-        // A project whose only file is the manifest is one an interrupted first
-        // deploy created; it is reused as a new project.
-        if (data.files.every((f) => f?.name === 'appsscript')) return true
         const codeFile = data.files.find((f) => f?.name === 'code')
         if (!codeFile) return false
         return !findConflictingCatalogOwner(catalogEntry, data)
