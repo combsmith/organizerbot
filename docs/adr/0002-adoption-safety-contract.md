@@ -151,7 +151,7 @@ The retention tool has no preset because each of its rules is already a search t
 1. If `SAFETY_DEFAULTS` is set as a Script Property, use it. Look no further.
 2. Otherwise, if the User Property mirror `SAFETY_DEFAULTS_MIRROR` holds a valid value, use it, whichever value it holds. Losing or blanking the Script Property must not change an install's mode, even when the starting settings file says otherwise (an owner who set the property to `legacy` on a setup-page project keeps `legacy`).
 3. Otherwise, if the starting settings file sets it, use that value.
-4. Otherwise (no mirror), if `SAFETY_SHEET_ID`, `SAFETY_SCOPE_START` or `SAFETY_DAILY_COUNTERS` exists, the install was safe before and the value is `safe`. `SAFETY_PAUSED`, `SAFETY_TRIGGER_SCHEDULES` and `SAFETY_UNDO_RUN_ID` prove nothing, because legacy installs write them too.
+4. Otherwise (no mirror), if `SAFETY_SHEET_ID`, `SAFETY_SCOPE_START`, `SAFETY_DAILY_COUNTERS` or `SAFETY_UNDO_RUN_ID` exists, the install was safe before and the value is `safe`. Only safe installs have `undoRun()`, so only they write `SAFETY_UNDO_RUN_ID`. `SAFETY_PAUSED` and `SAFETY_TRIGGER_SCHEDULES` prove nothing, because legacy installs write them too.
 5. Otherwise, for the retention tool only: if exactly one of "has its own trigger" and "has no `safetyContract` field" is true, stop, change nothing, log why and ask the owner to set `SAFETY_DEFAULTS` to `safe` or `legacy`. A trigger with a missing field is both true and counts as `legacy`. No trigger and a field present is neither, and counts as `safe`.
 6. Otherwise, if there is **any trace of earlier use**, the value is `legacy`.
 7. Otherwise the value is `safe`.
