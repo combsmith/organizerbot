@@ -531,12 +531,37 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
   const triggerLabelName = config.triggerLabel
   const processedLabelName = config.processedLabel
 
-  // 1. Validate Labels
+  // 1. Validate the trigger label
   console.log('[processLabelGroup] Looking up trigger label:', triggerLabelName)
   const triggerLabel = GmailApp.getUserLabelByName(triggerLabelName)
-  let processedLabel = GmailApp.getUserLabelByName(processedLabelName)
 
-  // Create processed label if it doesn't exist
+  if (!triggerLabel) {
+    Logger.log('Trigger label not found: ' + triggerLabelName)
+    console.error(
+      '[processLabelGroup] Trigger label not found:',
+      triggerLabelName
+    )
+    return
+  }
+
+  // 2. Get Threads
+  console.log(
+    '[processLabelGroup] Retrieving threads for label:',
+    triggerLabelName
+  )
+  const labelledThreads = getAllThreads(triggerLabel)
+  if (labelledThreads.length === 0) {
+    Logger.log('No emails found for: ' + triggerLabelName)
+    console.log(
+      '[processLabelGroup] No threads found for label:',
+      triggerLabelName
+    )
+    return
+  }
+
+  // Create a missing archive label only now that a thread is waiting: an empty
+  // one would hide from rebuildDoc that the saved threads are not under it.
+  let processedLabel = GmailApp.getUserLabelByName(processedLabelName)
   if (!processedLabel) {
     console.log(
       '[processLabelGroup] Processed label not found, creating:',
@@ -562,30 +587,6 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
       )
       return
     }
-  }
-
-  if (!triggerLabel) {
-    Logger.log('Trigger label not found: ' + triggerLabelName)
-    console.error(
-      '[processLabelGroup] Trigger label not found:',
-      triggerLabelName
-    )
-    return
-  }
-
-  // 2. Get Threads
-  console.log(
-    '[processLabelGroup] Retrieving threads for label:',
-    triggerLabelName
-  )
-  const labelledThreads = getAllThreads(triggerLabel)
-  if (labelledThreads.length === 0) {
-    Logger.log('No emails found for: ' + triggerLabelName)
-    console.log(
-      '[processLabelGroup] No threads found for label:',
-      triggerLabelName
-    )
-    return
   }
 
   // Each thread is prepended to the Doc, so process oldest first to leave the
@@ -946,7 +947,8 @@ function processLabelGroup(config, services, helperFns, runStartTime) {
   )
 }
 
-// Returned by rebuildDoc when the archive label is missing.
+// Returned by rebuildDoc when a label is missing, or when the Doc has content but
+// no archived thread could restore it.
 const REBUILD_SKIPPED = 'skipped'
 
 /**
@@ -988,8 +990,8 @@ function rebuildAllDocs(configs, rebuildDocFn) {
 
   if (skipped.length > 0) {
     console.error(
-      '[rebuildAllDocs] Skipped and not ready, fix the archive label before' +
-        ' running storeEmailsAndAttachments(): ' +
+      '[rebuildAllDocs] Skipped and not ready, fix the problem logged above for' +
+        ' each before running storeEmailsAndAttachments(): ' +
         skipped.join(', ')
     )
     completed = false
@@ -1004,29 +1006,94 @@ function rebuildAllDocs(configs, rebuildDocFn) {
 }
 
 /**
+ * Message for a rebuild skipped because labels are missing: names each missing
+ * label and how to fix it.
+ */
+function missingLabelsMessage(config, triggerLabel, processedLabel) {
+  const missing = []
+  const fixes = []
+  if (!triggerLabel) {
+    missing.push('trigger label: ' + config.triggerLabel)
+    fixes.push(
+      'If the trigger label was renamed, set triggerLabel to its current name.' +
+        ' If it was deleted, create it again.'
+    )
+  }
+  if (!processedLabel) {
+    missing.push('archive label: ' + config.processedLabel)
+    fixes.push(
+      'If the archive label was renamed, set processedLabel to its current' +
+        ' name. If it was deleted, create it again and add it to the saved emails.'
+    )
+  }
+  return (
+    'Not found: ' +
+    missing.join(', ') +
+    '. The rebuild of ' +
+    config.triggerLabel +
+    ' was skipped and nothing was changed for this configuration. ' +
+    fixes.join(' ') +
+    ' Then run rebuildAllDocs() again.'
+  )
+}
+
+/**
+ * Message for a rebuild skipped because no archived thread could restore the Doc.
+ */
+function nothingToRestoreMessage(config) {
+  return (
+    'Archive label ' +
+    config.processedLabel +
+    ' has no emails, but the Doc is not empty, so clearing it would lose its' +
+    ' text. The rebuild of ' +
+    config.triggerLabel +
+    ' was skipped and nothing was changed for this configuration. If the saved' +
+    ' emails are under another label, set processedLabel to that label, or add ' +
+    config.processedLabel +
+    ' to them. To clear the Doc on purpose, empty it by hand. Then run' +
+    ' rebuildAllDocs() again.'
+  )
+}
+
+/** Whether the Doc body holds any text (blank lines do not count) or image. */
+function hasContent(body) {
+  return body.getText().trim() !== '' || body.getImages().length > 0
+}
+
+/**
  * Clear the rebuild target document and advance the persisted state to the
  * email-moving phase. Returns false if the document could not be opened/cleared
- * so the caller can retry on the next execution.
+ * so the caller can retry on the next execution. A Doc with content is left alone
+ * if there are no archived threads to restore it from.
  *
  * @param {Object} config - Configuration object
  * @param {Object} DocumentApp - GAS DocumentApp service
- * @param {Object} properties - PropertiesService user-properties store
- * @param {string} stateKey - Key under which rebuild state is persisted
- * @param {Object} state - Mutable rebuild state object
- * @returns {boolean} True if cleared successfully, false to retry later
+ * @param {Function} hasArchivedThreads - Returns whether any thread carries the archive
+ *   label; called inside the try so a Gmail read failure means "retry later"
+ * @param {Object} progress - { properties, stateKey, state }: the user-properties
+ *   store, the key rebuild state is persisted under, and the mutable state object
+ * @returns {boolean|string} True if cleared successfully, false to retry later,
+ *   REBUILD_SKIPPED if clearing would lose content
  */
 function clearRebuildDocument(
   config,
   DocumentApp,
-  properties,
-  stateKey,
-  state
+  hasArchivedThreads,
+  progress
 ) {
+  const { properties, stateKey, state } = progress
   console.log('[rebuildDoc] Clearing document:', config.docId)
   try {
     const doc = DocumentApp.openById(config.docId)
+    const body = doc.getBody()
+
+    if (!hasArchivedThreads() && hasContent(body)) {
+      console.error('[rebuildDoc] ' + nothingToRestoreMessage(config))
+      return REBUILD_SKIPPED
+    }
+
     // Clear all content from the document body in a single operation
-    doc.getBody().setText('')
+    body.setText('')
     if (typeof doc.saveAndClose === 'function') doc.saveAndClose()
     console.log('[rebuildDoc] Document cleared')
 
@@ -1082,8 +1149,10 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
 
     // Always process index 0 since removing items shrinks the array
     const thread = threads[0]
-    processedLabel.removeFromThread(thread)
+    // Add the trigger label first: if that fails the thread keeps its archive
+    // label, rather than ending up in neither label.
     triggerLabel.addToThread(thread)
+    processedLabel.removeFromThread(thread)
     batchCount++
 
     // Refresh threads array
@@ -1122,7 +1191,8 @@ function moveProcessedThreads(labels, properties, stateKey, state, limits) {
  * @param {Object} config - Configuration object
  * @param {Object} services - GAS services object with GmailApp, DocumentApp, PropertiesService
  * @returns {boolean|string} True if completed, false if needs to continue in another
- *   execution, REBUILD_SKIPPED if the archive label is missing (nothing is changed)
+ *   execution, REBUILD_SKIPPED if a label is missing, or if the Doc has content but the
+ *   archive label has no threads (nothing is changed)
  */
 function rebuildDoc(config, services) {
   const { GmailApp, DocumentApp, PropertiesService } = services
@@ -1142,23 +1212,13 @@ function rebuildDoc(config, services) {
   const triggerLabel = GmailApp.getUserLabelByName(triggerLabelName)
   const processedLabel = GmailApp.getUserLabelByName(processedLabelName)
 
-  if (!triggerLabel) {
-    console.error('[rebuildDoc] Trigger label not found:', triggerLabelName)
-    return true // Nothing to do, consider complete
-  }
-
-  if (!processedLabel) {
-    // Clearing the Doc now would erase text that no thread could restore. Any
+  if (!triggerLabel || !processedLabel) {
+    // Clearing the Doc now would erase text that could not be restored. Any
     // saved state is kept, so an interrupted rebuild continues later.
-    const message =
-      'Archive label not found: ' +
-      processedLabelName +
-      '. The rebuild of ' +
-      triggerLabelName +
-      ' was skipped and nothing was changed. If the label was renamed, set' +
-      ' processedLabel to its current name. If it was deleted, create it again' +
-      ' and add it to the saved emails. Then run rebuildAllDocs() again.'
-    console.error('[rebuildDoc] ' + message)
+    console.error(
+      '[rebuildDoc] ' +
+        missingLabelsMessage(config, triggerLabel, processedLabel)
+    )
     return REBUILD_SKIPPED
   }
 
@@ -1167,11 +1227,16 @@ function rebuildDoc(config, services) {
   const rebuildState = properties.getProperty(stateKey)
   const state = rebuildState ? JSON.parse(rebuildState) : { phase: 'clear_doc' }
 
-  if (
-    state.phase === 'clear_doc' &&
-    !clearRebuildDocument(config, DocumentApp, properties, stateKey, state)
-  ) {
-    return false // Clearing failed; retry next execution
+  if (state.phase === 'clear_doc') {
+    const cleared = clearRebuildDocument(
+      config,
+      DocumentApp,
+      () => processedLabel.getThreads(0, 1).length > 0,
+      { properties, stateKey, state }
+    )
+    if (cleared !== true) {
+      return cleared // Skipped, or clearing failed: retry next execution
+    }
   }
 
   // 3. Move emails from processed back to trigger label (batched)
