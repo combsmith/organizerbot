@@ -1,0 +1,138 @@
+{
+  "$schema": "./tools.schema.json",
+  "tools": [
+    {
+      "id": "gmail-to-drive-by-labels",
+      "name": "Gmail to Drive By Labels",
+      "version": "1.0.4",
+      "description": "Archives emails from specific Gmail labels into a Google Doc (text) and a Google Drive Folder (attachments).",
+      "files": ["code.gs", "config.gs"],
+      "manifest": {
+        "dependencies": {},
+        "exceptionLogging": "STACKDRIVER",
+        "runtimeVersion": "V8",
+        "executionApi": { "access": "MYSELF" }
+      },
+      "scopes": [
+        "https://mail.google.com/",
+        "https://www.googleapis.com/auth/drive",
+        "https://www.googleapis.com/auth/documents",
+        "https://www.googleapis.com/auth/script.scriptapp"
+      ],
+      "settings": [
+        {
+          "key": "triggerLabel",
+          "store": "config",
+          "importance": "required",
+          "default": null,
+          "description": "Gmail label that marks threads to save. It is removed once a thread is saved, so use a dedicated label. For nested labels use the full path, such as `Parent/Child`."
+        },
+        {
+          "key": "processedLabel",
+          "store": "config",
+          "importance": "required",
+          "default": null,
+          "description": "Gmail label added once a thread is saved. It is created if it does not exist."
+        },
+        {
+          "key": "docId",
+          "store": "config",
+          "importance": "required",
+          "default": null,
+          "description": "ID of the Google Doc that receives the email text."
+        },
+        {
+          "key": "folderId",
+          "store": "config",
+          "importance": "required",
+          "default": null,
+          "description": "ID of the Drive folder that receives the attachments."
+        },
+        {
+          "key": "batchSize",
+          "store": "config",
+          "importance": "optional",
+          "default": 250,
+          "description": "Most threads to save per run. Lower it if runs time out."
+        }
+      ],
+      "run": {
+        "function": "storeEmailsAndAttachments",
+        "schedule": "Every hour"
+      },
+      "install": {
+        "function": "setup",
+        "generated": true,
+        "instructions": "Open the project in Apps Script, choose `setup` in the function list, click Run and approve the permissions. This creates the hourly trigger."
+      },
+      "stop": {
+        "function": null,
+        "instructions": "Open the project in Apps Script, open Triggers and delete the trigger for `storeEmailsAndAttachments`."
+      },
+      "risk": {
+        "level": "medium",
+        "reason": "Changes labels on the threads you marked, and replaces older copies of a thread in the Doc. It never deletes email."
+      },
+      "successCheck": "Add the trigger label to one email and run `storeEmailsAndAttachments`. The email text is at the top of the Doc, any attachments are in the folder, and the thread now has the processed label instead of the trigger label."
+    },
+    {
+      "id": "calendar-to-sheets",
+      "name": "Calendar to Sheets",
+      "version": "1.0.1",
+      "description": "Syncs Google Calendar events into a Google Sheet, keeping rows up to date on changes and deletions.",
+      "files": ["code.gs", "config.gs"],
+      "manifest": {
+        "dependencies": {},
+        "exceptionLogging": "STACKDRIVER",
+        "runtimeVersion": "V8",
+        "executionApi": { "access": "MYSELF" }
+      },
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/script.scriptapp"
+      ],
+      "settings": [
+        {
+          "key": "spreadsheetId",
+          "store": "config",
+          "importance": "required",
+          "default": null,
+          "description": "ID of the Google Sheet that receives the events."
+        },
+        {
+          "key": "calendarId",
+          "store": "config",
+          "importance": "recommended",
+          "default": null,
+          "description": "ID of the calendar to sync. When it is empty, your main calendar is used."
+        },
+        {
+          "key": "sheetName",
+          "store": "config",
+          "importance": "optional",
+          "default": "Sheet1",
+          "description": "Name of the tab to write to. It is created if it does not exist."
+        }
+      ],
+      "run": {
+        "function": "syncAllCalendarsToSheetsGAS",
+        "schedule": "Every hour"
+      },
+      "install": {
+        "function": "setup",
+        "generated": true,
+        "instructions": "Open the project in Apps Script, choose `setup` in the function list, click Run and approve the permissions. This creates the hourly trigger."
+      },
+      "stop": {
+        "function": null,
+        "instructions": "Open the project in Apps Script, open Triggers and delete the trigger for `syncAllCalendarsToSheetsGAS`."
+      },
+      "risk": {
+        "level": "medium",
+        "reason": "Adds, updates and deletes rows in the chosen tab, so use a tab with nothing else in it. It only reads the calendar."
+      },
+      "successCheck": "Run `syncAllCalendarsToSheetsGAS`. The tab has a header row and one row for each event that has already started."
+    }
+  ]
+}

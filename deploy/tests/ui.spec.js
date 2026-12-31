@@ -14,9 +14,9 @@
 const { test, expect } = require('@playwright/test')
 const fs = require('fs')
 const path = require('path')
+const { PAGE_URL, servePage } = require('./serve-page')
 
 const PAGE_PATH = path.resolve(__dirname, '..', 'index.html')
-const PAGE_URL = `file://${PAGE_PATH}`
 
 // ── GIS OAuth mock ────────────────────────────────────────────────────────────
 
@@ -188,7 +188,10 @@ test.describe('deploy index.html', () => {
     // Inject the synchronous GIS mock before page scripts run
     await page.addInitScript(injectGisMock)
 
+    await servePage(page)
     await page.goto(PAGE_URL)
+    // Sign-in turns on once tools.json is loaded
+    await expect(page.locator('#btn-signin')).toBeEnabled()
   })
 
   // ── Page structure ──────────────────────────────────────────────────────────
@@ -3102,6 +3105,7 @@ test.describe('deploy index.html', () => {
         'https://www.googletagmanager.com',
       ],
       'connect-src': [
+        "'self'",
         'https://*.google-analytics.com',
         'https://accounts.google.com/gsi/',
         'https://gmail.googleapis.com',

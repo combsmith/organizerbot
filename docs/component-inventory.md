@@ -41,7 +41,7 @@
 
 | Function                                             | File     | Type         | Description                                        |
 | ---------------------------------------------------- | -------- | ------------ | -------------------------------------------------- |
-| `getScriptCatalog()`                                 | index.js | Catalog      | Returns metadata for both deployable scripts       |
+| `getScriptCatalog()`                                 | index.js | Catalog      | Returns the deployable scripts from `tools.json`   |
 | `getScriptById(id)`                                  | index.js | Catalog      | Look up script by ID                               |
 | `buildProjectContent(scriptId)`                      | index.js | Builder      | Build API-compatible file structure for deployment |
 | `createProject(name, accessToken)`                   | index.js | API          | Create new GAS project via REST API                |

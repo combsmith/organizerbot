@@ -90,7 +90,7 @@ Enable the **Google Apps Script API** in your Google account at [script.google.c
 
 #### Deployment steps
 
-1. **Open the deployment page** — visit [organizerbot.combsmith.com/deploy/](https://organizerbot.combsmith.com/deploy/), or serve `deploy/index.html` from an authorized origin.
+1. **Open the deployment page** — visit [organizerbot.combsmith.com/deploy/](https://organizerbot.combsmith.com/deploy/), or serve the repository root from an authorized origin and open `/deploy/`.
 2. **Step 1 — Sign in with Google** — grant permission to create/update Apps Script projects, read your Gmail labels and calendars, and pick Drive files. Fork maintainers who want their own client ID: see the GCP setup section below.
 3. **Step 2 — Choose scripts to deploy** — select one or more starter scripts and click **Deploy to my account**.
    - Projects are created as `OrganizerBot – <Script Name>`.

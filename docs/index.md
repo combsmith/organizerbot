@@ -49,7 +49,7 @@
 
 ### For Deployment
 
-1. Open `deploy/index.html` in your browser
+1. Open [organizerbot.combsmith.com/deploy/](https://organizerbot.combsmith.com/deploy/) in your browser
 2. Sign in with Google and deploy scripts to your account
 3. Read the [Deployment Guide](./deployment-guide.md) for full instructions
 

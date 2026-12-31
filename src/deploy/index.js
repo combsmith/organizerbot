@@ -11,52 +11,24 @@
 
 'use strict'
 
+const TOOL_MANIFEST = require('../../tools.json')
+
 const APPS_SCRIPT_API_BASE = 'https://script.googleapis.com/v1'
 
 /**
- * Returns the catalog of deployable scripts included in this repository.
- * Each entry describes the script, its source files (relative to the
- * repository root `src/` directory), and the OAuth scopes it requires.
+ * Returns the catalog of deployable scripts, as described in tools.json.
  *
- * @returns {Array<{id: string, name: string, description: string, files: string[], scopes: string[]}>}
+ * @returns {Array<{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}>}
  */
 function getScriptCatalog() {
-  return [
-    {
-      id: 'gmail-to-drive-by-labels',
-      name: 'Gmail to Drive By Labels',
-      description:
-        'Automatically archives emails from specific Gmail labels into a ' +
-        'Google Doc (text) and a Google Drive Folder (attachments). ' +
-        'Features robust text cleaning and smart attachment de-duplication.',
-      files: ['code.gs', 'config.gs'],
-      scopes: [
-        'https://www.googleapis.com/auth/gmail.modify',
-        'https://www.googleapis.com/auth/drive',
-        'https://www.googleapis.com/auth/documents',
-        'https://www.googleapis.com/auth/script.external_request',
-      ],
-    },
-    {
-      id: 'calendar-to-sheets',
-      name: 'Calendar to Sheets',
-      description:
-        'Syncs Google Calendar events into a Google Sheet, keeping rows ' +
-        'up to date on changes and deletions.',
-      files: ['code.gs', 'config.gs'],
-      scopes: [
-        'https://www.googleapis.com/auth/calendar.readonly',
-        'https://www.googleapis.com/auth/spreadsheets',
-      ],
-    },
-  ]
+  return toolCatalogFromManifest(TOOL_MANIFEST)
 }
 
 /**
  * Looks up a single script entry from the catalog by its `id`.
  *
  * @param {string} scriptId - The `id` of the script (e.g. 'calendar-to-sheets').
- * @returns {{id: string, name: string, description: string, files: string[], scopes: string[]}|null}
+ * @returns {{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}|null}
  *   The catalog entry, or `null` if not found.
  */
 function getScriptById(scriptId) {
@@ -390,10 +362,39 @@ function computeDeployButtonState({
   return { disabled, label: 'Deploy to my account' }
 }
 
-// ── Project files and saved config ────────────────────────────────────────────
+// ── Tool manifest, project files and saved config ────────────────────────────
 // Everything from here to the matching end marker is duplicated between
 // src/deploy/index.js (tested) and deploy/index.html (a static page that cannot
 // import modules). A Jest test fails if the two copies differ.
+
+/**
+ * Turns tools.json into the list of tools the page works with. Refuses the
+ * whole file when an entry is unusable, so the page never shows half a list.
+ *
+ * @param {*} manifest - Parsed tools.json.
+ * @returns {Array<{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}>}
+ * @throws {Error} When the manifest cannot be used.
+ */
+function toolCatalogFromManifest(manifest) {
+  const tools = manifest?.tools
+  const isText = (value) => typeof value === 'string' && value !== ''
+  const isUsable = (tool) =>
+    [tool?.id, tool?.name, tool?.version, tool?.description].every(isText) &&
+    /^[a-z0-9-]+$/.test(tool.id) &&
+    /^[a-zA-Z_]\w*$/.test(tool.run?.function ?? '')
+  if (!Array.isArray(tools) || !tools.length || !tools.every(isUsable)) {
+    throw new Error('tools.json is not a usable tool manifest')
+  }
+  return tools.map((tool) => ({
+    id: tool.id,
+    name: tool.name,
+    version: tool.version,
+    description: tool.description,
+    files: tool.files,
+    scopes: tool.scopes,
+    triggerFn: tool.run.function,
+  }))
+}
 
 // Used when the browser does not report a usable IANA time zone.
 const FALLBACK_TIME_ZONE = 'Etc/UTC'
@@ -913,11 +914,12 @@ function applyFormToConfig(catalogId, source, values) {
   const existing = source.trimEnd()
   return (existing ? existing + '\n\n' : '') + declare(literal)
 }
-// ── End of project files and saved config ─────────────────────────────────────
+// ── End of tool manifest, project files and saved config ─────────────────────
 
 module.exports = {
   APPS_SCRIPT_API_BASE,
   GMAIL_API_BASE,
+  toolCatalogFromManifest,
   getScriptCatalog,
   getScriptById,
   buildProjectContent,
