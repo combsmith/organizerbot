@@ -29,11 +29,13 @@ const TOOLS = {
     title: 'OrganizerBot – Calendar to Sheets',
     triggerFn: 'syncAllCalendarsToSheetsGAS',
   },
-  briefing: {
-    id: 'calendar-to-briefing-doc',
-    title: 'OrganizerBot – Calendar to Briefing Doc',
-    triggerFn: 'generateWeeklyBriefing',
-  },
+}
+
+// No longer offered (#795), but copies deployed earlier still exist.
+const REMOVED_TOOL = {
+  id: 'calendar-to-briefing-doc',
+  title: 'OrganizerBot – Calendar to Briefing Doc',
+  triggerFn: 'generateWeeklyBriefing',
 }
 
 test.use({ timezoneId: BROWSER_ZONE })
@@ -59,9 +61,13 @@ function deployedFiles(tool, config, extra = []) {
 
 /**
  * Mocks every service and opens the page signed in. With `files`, a project
- * for `tool` already exists. Returns the live state.
+ * for `tool` already exists. `stored` seeds the project IDs this browser
+ * recorded on earlier deploys. Returns the live state.
  */
-async function openPage(page, { tool = null, files = null } = {}) {
+async function openPage(
+  page,
+  { tool = null, files = null, stored = null } = {}
+) {
   const state = {
     files,
     puts: 0,
@@ -74,7 +80,18 @@ async function openPage(page, { tool = null, files = null } = {}) {
     projectResponse: null,
     /** Makes every upload fail with this HTTP status. */
     putStatus: null,
+    /** Every request to a Google API that is not a plain read. */
+    writes: [],
+    /** Uncaught errors on the page. */
+    pageErrors: [],
   }
+  page.on('pageerror', (err) => state.pageErrors.push(err.message))
+  page.on('request', (request) => {
+    const { hostname, pathname } = new URL(request.url())
+    if (hostname.endsWith('.googleapis.com') && request.method() !== 'GET') {
+      state.writes.push(`${request.method()} ${pathname}`)
+    }
+  })
   const json = (route, body, status = 200) =>
     route.fulfill({
       status,
@@ -94,8 +111,6 @@ async function openPage(page, { tool = null, files = null } = {}) {
         ],
       })
     }
-    if (url.includes('userinfo'))
-      return json(route, { email: 'me@example.com' })
     return json(route, {
       files: tool && files ? [{ id: 'project-1', name: tool.title }] : [],
     })
@@ -162,10 +177,17 @@ async function openPage(page, { tool = null, files = null } = {}) {
     }
   })
   await page.goto(PAGE_URL)
+  if (stored) {
+    await page.evaluate(
+      (map) =>
+        localStorage.setItem('gas_copilot_deployed', JSON.stringify(map)),
+      stored
+    )
+  }
   await page.locator('#btn-signin').click()
   await page.waitForSelector('body[data-deployments-loaded="true"]')
   await page.waitForFunction(
-    () => userEmail && userCalendars.length && userGmailLabels.length
+    () => userCalendars.length && userGmailLabels.length
   )
   return state
 }
@@ -208,19 +230,8 @@ function getProcessConfig() {
 `
 const SHEETS_CONFIG =
   "var SYNC_CONFIGS = [{ spreadsheetId: 'sheet-1', sheetName: 'Events', calendarId: 'shared-cal' }]\n"
-const BRIEFING_CONFIG = `var BRIEFING_CONFIGS = [
-  {
-    useAllCalendars: true,
-    excludeCalendars: ['work-cal', 'unlisted-cal'],
-    lookaheadDays: 21,
-    emailRecipients: ['a@example.com', 'b@example.com'],
-    emailSubject: 'My digest',
-    scheduleFrequency: 'days',
-    scheduleHour: 0,
-    scheduleIntervalDays: 4,
-  },
-]
-`
+const REMOVED_CONFIG =
+  "var BRIEFING_CONFIGS = [{ emailRecipients: ['a@example.com'] }]\n"
 
 test.describe('Step 1', () => {
   test('says the Apps Script API must be on before anything fails', async ({
@@ -236,44 +247,23 @@ test.describe('Step 1', () => {
 })
 
 test.describe('time zone', () => {
-  test('a new project uses the browser zone and the form agrees', async ({
-    page,
-  }) => {
+  test('a new project uses the browser zone', async ({ page }) => {
     const state = await openPage(page)
-    await deploy(page, TOOLS.briefing)
+    await deploy(page, TOOLS.sheets)
     await page.waitForSelector('.status-ok')
     expect(state.created).toBe(1)
     expect(zoneOf(state)).toBe(BROWSER_ZONE)
-    await expect(await openForm(page)).toContainText(
-      `Times are in ${BROWSER_ZONE}`
-    )
   })
 
-  test('Update keeps the zone and the form shows the project zone', async ({
-    page,
-  }) => {
+  test('Update keeps the project zone and config', async ({ page }) => {
     const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, BRIEFING_CONFIG),
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
     })
     await page.locator('#btn-update-project-1').click()
     await expect.poll(() => state.puts).toBe(1)
     expect(zoneOf(state)).toBe(PROJECT_ZONE)
-    expect(sourceOf(state, 'config')).toBe(BRIEFING_CONFIG)
-    await expect(await openForm(page)).toContainText(
-      `Times are in ${PROJECT_ZONE}`
-    )
-  })
-
-  test('the form names no zone when the manifest has none', async ({
-    page,
-  }) => {
-    const files = deployedFiles(TOOLS.briefing, BRIEFING_CONFIG)
-    files[0].source = '{}'
-    await openPage(page, { tool: TOOLS.briefing, files })
-    const form = await openForm(page)
-    await expect(form).toContainText("project's time zone")
-    await expect(form).not.toContainText(BROWSER_ZONE)
+    expect(sourceOf(state, 'config')).toBe(SHEETS_CONFIG)
   })
 })
 
@@ -439,30 +429,22 @@ test.describe('Configure', () => {
     expect(state.puts).toBe(0)
   })
 
-  test('Briefing: loads saved values, no-op save', async ({ page }) => {
+  test('Calendar to Sheets: the calendar picker lists and saves a calendar', async ({
+    page,
+  }) => {
     const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, BRIEFING_CONFIG),
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, 'var SYNC_CONFIGS = []\n'),
     })
     const form = await openForm(page)
-    await expect(field(form, 'email')).toHaveValue(
-      'a@example.com, b@example.com'
-    )
-    await expect(field(form, 'subject')).toHaveValue('My digest')
-    await expect(field(form, 'lookaheadDays')).toHaveValue('21')
-    await expect(field(form, 'frequency')).toHaveValue('days')
-    await expect(field(form, 'triggerInterval')).toBeVisible()
-    await expect(field(form, 'triggerInterval')).toHaveValue('4')
-    await expect(field(form, 'triggerDay')).toBeHidden()
-    await expect(field(form, 'triggerHour')).toHaveValue('0')
-    await expect(
-      form.locator('.cfg-calendar[value="work-cal"]')
-    ).not.toBeChecked()
-    await expect(
-      form.locator('.cfg-calendar[value="family-cal"]')
-    ).toBeChecked()
+    await expect(field(form, 'calendarId').locator('option')).toHaveText([
+      'Mine (primary)',
+      'Work',
+      'Family',
+    ])
+    await field(form, 'calendarId').selectOption('work-cal')
     await save(form)
-    expect(state.puts).toBe(0)
+    expect(sourceOf(state, 'config')).toContain('calendarId: "work-cal"')
   })
 
   test('changing a text field back after a save is saved again', async ({
@@ -500,37 +482,6 @@ test.describe('Configure', () => {
     expect(sourceOf(state, 'config')).toContain('receipts-archived')
     expect(sourceOf(state, 'config')).not.toMatch(
       /processedLabel: ["']receipts["']/
-    )
-  })
-
-  test('clearing the placeholder recipient removes the placeholder address', async ({
-    page,
-  }) => {
-    const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(
-        TOOLS.briefing,
-        "var BRIEFING_CONFIGS = [{ emailRecipients: ['you@example.com'] }]\n"
-      ),
-    })
-    const form = await openForm(page)
-    await field(form, 'email').fill('')
-    await save(form)
-    expect(state.puts).toBe(1)
-    expect(sourceOf(state, 'config')).not.toContain('you@example.com')
-  })
-
-  test('Briefing: the template placeholder becomes the signed-in address', async ({
-    page,
-  }) => {
-    const state = await openPage(page)
-    await deploy(page, TOOLS.briefing)
-    await page.waitForSelector('.status-ok')
-    const form = await openForm(page)
-    await expect(field(form, 'email')).toHaveValue('me@example.com')
-    await save(form)
-    expect(sourceOf(state, 'config')).toContain(
-      'emailRecipients: ["me@example.com"]'
     )
   })
 
@@ -652,37 +603,24 @@ test.describe('Configure', () => {
     }
   })
 
-  test('a subject with a newline survives a save that edits another field', async ({
+  test('a sheet name with a newline survives a save that edits another field', async ({
     page,
   }) => {
-    const config = BRIEFING_CONFIG.replace("'My digest'", "'My\\ndigest'")
+    const config = SHEETS_CONFIG.replace("'Events'", "'My\\nevents'")
     const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, config),
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, config),
     })
     const form = await openForm(page)
     await save(form)
     expect(state.puts).toBe(0)
 
     await expect(form.locator('.btn-primary')).toBeEnabled()
-    await field(form, 'email').fill('new@example.com')
+    await field(form, 'spreadsheetId').fill('sheet-2')
     await save(form)
     expect(state.puts).toBe(1)
-    expect(sourceOf(state, 'config')).toContain('emailSubject: "My\\ndigest"')
-    expect(sourceOf(state, 'config')).toContain('new@example.com')
-  })
-
-  test('the calendar list says that changing a box covers all calendars', async ({
-    page,
-  }) => {
-    await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, BRIEFING_CONFIG),
-    })
-    const form = await openForm(page)
-    await expect(form).toContainText('covers all calendars except')
-    await expect(form).toContainText('does not show')
-    await expect(form).toContainText('add later')
+    expect(sourceOf(state, 'config')).toContain('sheetName: "My\\nevents"')
+    expect(sourceOf(state, 'config')).toContain('sheet-2')
   })
 })
 
@@ -738,45 +676,6 @@ test.describe('uploads do not overlap', () => {
   })
 })
 
-test.describe('hidden schedule fields', () => {
-  const WEEKLY = 'var BRIEFING_CONFIGS = []\n'
-
-  test('an unused interval is written once it is shown and saved', async ({
-    page,
-  }) => {
-    const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, WEEKLY),
-    })
-    const form = await openForm(page)
-    await field(form, 'frequency').selectOption('days')
-    await field(form, 'triggerInterval').selectOption('5')
-    await field(form, 'frequency').selectOption('weekly')
-    await save(form)
-    expect(sourceOf(state, 'config')).not.toContain('scheduleIntervalDays')
-    await field(form, 'frequency').selectOption('days')
-    await save(form)
-    expect(sourceOf(state, 'config')).toMatch(/scheduleIntervalDays: 5/)
-  })
-
-  test('an unused weekday is written once it is shown and saved', async ({
-    page,
-  }) => {
-    const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, WEEKLY),
-    })
-    const form = await openForm(page)
-    await field(form, 'triggerDay').selectOption('FRIDAY')
-    await field(form, 'frequency').selectOption('days')
-    await save(form)
-    expect(sourceOf(state, 'config')).not.toContain('FRIDAY')
-    await field(form, 'frequency').selectOption('weekly')
-    await save(form)
-    expect(sourceOf(state, 'config')).toContain('FRIDAY')
-  })
-})
-
 test.describe('project lookups and escaping', () => {
   for (const status of [403, 500]) {
     test(`a ${status} on the project lookup creates no second project`, async ({
@@ -809,15 +708,6 @@ test.describe('project lookups and escaping', () => {
     const form = await openForm(page)
     await expect(field(form, 'processedLabel')).toHaveValue(label)
     await expect(page.locator('#evil')).toHaveCount(0)
-  })
-
-  test('the project time zone is escaped', async ({ page }) => {
-    const files = deployedFiles(TOOLS.briefing, BRIEFING_CONFIG)
-    files[0].source = JSON.stringify({ timeZone: '<i id="tz">x</i>' })
-    await openPage(page, { tool: TOOLS.briefing, files })
-    const form = await openForm(page)
-    await expect(page.locator('#tz')).toHaveCount(0)
-    await expect(form).toContainText('<i id="tz">x</i>')
   })
 
   test('a file list without a manifest is not a stored project', async ({
@@ -857,7 +747,7 @@ test.describe('project lookups and escaping', () => {
   })
 })
 
-test.describe('write lock and calendars', () => {
+test.describe('write lock', () => {
   test('the lock is released after a failed save', async ({ page }) => {
     const state = await openPage(page, {
       tool: TOOLS.sheets,
@@ -921,21 +811,63 @@ test.describe('write lock and calendars', () => {
       .toBe(false)
     expect(sourceOf(state, 'config')).toBe(SHEETS_CONFIG)
   })
+})
 
-  test('a calendar ticked, saved, then unticked and saved is written', async ({
+test.describe('a tool that is no longer offered (#795)', () => {
+  const files = () => deployedFiles(REMOVED_TOOL, REMOVED_CONFIG)
+
+  test('its deployed project causes no error and is left alone', async ({
     page,
   }) => {
+    const stored = {
+      [`${REMOVED_TOOL.id}\n${REMOVED_TOOL.title}`]: 'project-1',
+    }
     const state = await openPage(page, {
-      tool: TOOLS.briefing,
-      files: deployedFiles(TOOLS.briefing, BRIEFING_CONFIG),
+      tool: REMOVED_TOOL,
+      files: files(),
+      stored,
     })
-    const form = await openForm(page)
-    const box = form.locator('.cfg-calendar[value="work-cal"]')
-    await box.check()
-    await save(form)
-    expect(sourceOf(state, 'config')).not.toContain('work-cal')
-    await box.uncheck()
-    await save(form)
-    expect(sourceOf(state, 'config')).toContain('work-cal')
+    await expect(page.locator('#script-list')).toBeVisible()
+    await expect(page.locator('#script-list')).not.toContainText('Briefing')
+    await expect(page.locator('#recover-catalog-id option')).toHaveCount(2)
+    await expect(page.locator('#step3-card')).toBeHidden()
+    await expect(page.locator('#status-area')).toBeHidden()
+    expect(state.pageErrors).toEqual([])
+    expect(state.writes).toEqual([])
+    expect(state.files).toEqual(files())
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(localStorage.getItem('gas_copilot_deployed'))
+      )
+    ).toEqual(stored)
+  })
+
+  test('deploying another tool never uploads into its project', async ({
+    page,
+  }) => {
+    // The stored ID for Calendar to Sheets wrongly points at the old project.
+    const state = await openPage(page, {
+      files: files(),
+      stored: { [`${TOOLS.sheets.id}\n${TOOLS.sheets.title}`]: 'old-briefing' },
+    })
+    await deploy(page, TOOLS.sheets)
+    await page.waitForSelector('.status-ok')
+    expect(state.writes).toEqual([
+      'POST /v1/projects',
+      'PUT /v1/projects/project-1/content',
+    ])
+  })
+
+  test('its project cannot be linked as another tool', async ({ page }) => {
+    const state = await openPage(page, { files: files() })
+    await page.evaluate((id) => {
+      document.getElementById('recover-catalog-id').value = id
+      document.getElementById('recover-script-id').value = 'old-briefing'
+      return linkExistingProject()
+    }, TOOLS.sheets.id)
+    await expect(page.locator('.status-error')).toContainText(
+      'Calendar to Briefing Doc, which this page no longer offers'
+    )
+    expect(state.writes).toEqual([])
   })
 })

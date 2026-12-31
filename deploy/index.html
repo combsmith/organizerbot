@@ -318,13 +318,6 @@
       .field-help a {
         color: #1a73e8;
       }
-      .field-row {
-        display: flex;
-        gap: 16px;
-      }
-      .field-row .field-group {
-        flex: 1;
-      }
 
       /* ── Error detail (copyable) ─────────────────────────────────────────── */
       .error-detail {
@@ -620,7 +613,7 @@
       //                      drive.readonly, which needs a security assessment)
       //   gmail.labels     — list Gmail labels for config dropdowns
       //   calendar.readonly — list calendars for config dropdowns
-      //   email            — get user's email for default recipient
+      //   email            — unused since #795 (it pre-filled a removed tool)
       const OAUTH_SCOPE =
         'https://www.googleapis.com/auth/script.projects ' +
         'https://www.googleapis.com/auth/drive.file ' +
@@ -649,14 +642,14 @@
             'up to date on changes and deletions.',
           triggerFn: 'syncAllCalendarsToSheetsGAS',
         },
+      ]
+
+      // Tools this page no longer offers (#795). Copies deployed earlier still
+      // exist, so their code must be recognised and never overwritten.
+      const REMOVED_SCRIPTS = [
         {
           id: 'calendar-to-briefing-doc',
           name: 'Calendar to Briefing Doc',
-          version: '2.0.0',
-          description:
-            'Generates a weekly calendar briefing and emails it to configured ' +
-            'recipients, grouped by day with times, locations, attendees, and ' +
-            'conflict warnings. Shows which calendar each event comes from.',
           triggerFn: 'generateWeeklyBriefing',
         },
       ]
@@ -706,21 +699,6 @@
           runtimeVersion: 'V8',
           executionApi: { access: 'MYSELF' },
         })
-      }
-
-      /**
-       * Reads the time zone from a project's manifest.
-       *
-       * @param {Array<{name: string, source: string}>} files - Project files.
-       * @returns {string|null} The zone, or null when it cannot be read.
-       */
-      function getManifestTimeZone(files) {
-        const manifest = files.find((f) => f.name === 'appsscript')
-        try {
-          return JSON.parse(manifest.source).timeZone || null
-        } catch {
-          return null
-        }
       }
 
       /**
@@ -784,12 +762,6 @@
       // Where each script's config.gs declares its array of entries, and how to
       // declare it when the file does not.
       const CONFIG_DECLARATIONS = {
-        'calendar-to-briefing-doc': {
-          name: 'BRIEFING_CONFIGS',
-          pattern: /\bBRIEFING_CONFIGS\s*=\s*/,
-          indent: '',
-          declare: (entries) => `var BRIEFING_CONFIGS = ${entries}\n`,
-        },
         'gmail-to-drive-by-labels': {
           name: 'getProcessConfig',
           pattern:
@@ -809,23 +781,6 @@
       // Form field → config.gs key. `fallback` is the value the script itself uses
       // when the key is missing.
       const CONFIG_FIELDS = {
-        'calendar-to-briefing-doc': [
-          { field: 'lookaheadDays', key: 'lookaheadDays', fallback: 7 },
-          { field: 'email', key: 'emailRecipients', fallback: [] },
-          {
-            field: 'subject',
-            key: 'emailSubject',
-            fallback: 'Weekly Briefing',
-          },
-          { field: 'frequency', key: 'scheduleFrequency', fallback: 'weekly' },
-          { field: 'triggerHour', key: 'scheduleHour', fallback: 7 },
-          { field: 'triggerDay', key: 'scheduleDay', fallback: 'MONDAY' },
-          {
-            field: 'triggerInterval',
-            key: 'scheduleIntervalDays',
-            fallback: 1,
-          },
-        ],
         'gmail-to-drive-by-labels': [
           { field: 'triggerLabel', key: 'triggerLabel', fallback: '' },
           { field: 'processedLabel', key: 'processedLabel', fallback: '' },
@@ -1147,23 +1102,6 @@
       }
 
       /**
-       * Whether a briefing config entry includes the given calendar.
-       *
-       * @param {object} entry - A BRIEFING_CONFIGS entry.
-       * @param {{id: string, primary?: boolean}} calendar
-       * @returns {boolean}
-       */
-      function isCalendarIncluded(entry, calendar) {
-        if (entry.useAllCalendars) {
-          return !(entry.excludeCalendars || []).includes(calendar.id)
-        }
-        return (
-          entry.calendarId === calendar.id ||
-          (entry.calendarId === 'primary' && Boolean(calendar.primary))
-        )
-      }
-
-      /**
        * Converts a config entry to the strings shown in the Configure form.
        *
        * @param {string} catalogId - Catalog id of the script.
@@ -1173,13 +1111,9 @@
       function configToFormValues(catalogId, entry) {
         const values = {}
         for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
-          // Hour 0 is midnight; every other falsy value means "use the default".
-          const isSet =
-            Boolean(entry[key]) || (field === 'triggerHour' && entry[key] === 0)
-          const value = isSet ? entry[key] : fallback
-          values[field] = (
-            Array.isArray(value) ? value.join(', ') : String(value)
-          ).trim()
+          const saved = entry[key]
+          const isUnset = saved === undefined || saved === null || saved === ''
+          values[field] = String(isUnset ? fallback : saved).trim()
         }
         return values
       }
@@ -1222,12 +1156,10 @@
        * @param {string} catalogId - Catalog id of the script.
        * @param {string} source - Current contents of config.gs.
        * @param {Object<string, string>} values - Form field → value.
-       * @param {Array<{id: string, primary?: boolean, checked: boolean}>} [calendars]
-       *   Calendars listed in the briefing form.
        * @returns {string} New contents of config.gs.
        * @throws {Error} When the current contents cannot be read safely.
        */
-      function applyFormToConfig(catalogId, source, values, calendars = []) {
+      function applyFormToConfig(catalogId, source, values) {
         const config = parseConfigSource(catalogId, source)
         if (!config) {
           throw new Error(
@@ -1236,45 +1168,15 @@
         }
         const { entries, span } = config
         const isNew = entries.length === 0
-        const isBriefing = catalogId === 'calendar-to-briefing-doc'
-        const newEntry = isBriefing
-          ? { useAllCalendars: true, excludeCalendars: [] }
-          : {}
-        const entry = isNew ? newEntry : { ...entries[0] }
+        const entry = isNew ? {} : { ...entries[0] }
         const saved = configToFormValues(catalogId, entry)
         let changed = isNew && !span
 
-        if (calendars.some((c) => c.checked !== isCalendarIncluded(entry, c))) {
-          changed = true
-          // Exclusions for calendars the form could not list must survive.
-          const unlisted = (
-            (entry.useAllCalendars && entry.excludeCalendars) ||
-            []
-          ).filter((id) => !calendars.some((c) => c.id === id))
-          const unchecked = calendars.filter((c) => !c.checked).map((c) => c.id)
-          entry.useAllCalendars = true
-          entry.excludeCalendars = [...unlisted, ...unchecked]
-          delete entry.calendarId
-        }
-
-        const unusedField =
-          values.frequency === 'days' ? 'triggerDay' : 'triggerInterval'
         for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
           const value = (values[field] ?? saved[field]).trim()
           if (value !== saved[field]) changed = true
           else if (!isNew) continue
-          if (isNew && field === unusedField) continue
-          if (Array.isArray(fallback)) {
-            entry[key] = value
-              .split(',')
-              .map((item) => item.trim())
-              .filter(Boolean)
-          } else if (typeof fallback === 'number') {
-            const number = Number.parseInt(value, 10)
-            entry[key] = Number.isNaN(number) ? fallback : number
-          } else {
-            entry[key] = value || fallback
-          }
+          entry[key] = value || fallback
         }
         if (!changed) return source
 
@@ -1478,7 +1380,6 @@
       // True while Save or Update is uploading, so a deploy cannot overwrite it.
       let projectWriteInFlight = false
       let userCalendars = [] // populated after sign-in
-      let userEmail = '' // populated after sign-in
       let userGmailLabels = [] // populated after sign-in
       // catalogId → { scriptId, title } for verified existing deployments
       const deployedScripts = new Map()
@@ -1698,24 +1599,6 @@
         btn.disabled = state.disabled
         if (state.label !== null) {
           btn.textContent = state.label
-        }
-      }
-
-      // ── User info ─────────────────────────────────────────────────────────────────
-
-      async function fetchUserEmail() {
-        if (!googleSession.isSignedIn()) return
-        const gen = authGeneration
-        try {
-          const res = await googleSession.fetch(
-            'https://www.googleapis.com/oauth2/v2/userinfo'
-          )
-          if (!res.ok || gen !== authGeneration) return
-          const data = await res.json()
-          if (gen !== authGeneration) return
-          userEmail = data.email || ''
-        } catch {
-          // best-effort
         }
       }
 
@@ -2005,14 +1888,6 @@
 
       // ── Step 3 – Post-deploy configuration UI ───────────────────────────────────
 
-      function toggleFrequencyFields() {
-        const freq = document.getElementById('cfg-frequency').value
-        document.getElementById('cfg-day-group').style.display =
-          freq === 'weekly' ? '' : 'none'
-        document.getElementById('cfg-interval-group').style.display =
-          freq === 'days' ? '' : 'none'
-      }
-
       // Track which catalogIds are already rendered in Step 3
       const renderedConfigCards = new Map() // catalogId → scriptId
 
@@ -2119,12 +1994,7 @@
           return
         }
         loadedConfigEntries.set(container, JSON.stringify(config.entries))
-        renderConfigFields(
-          container,
-          scriptId,
-          catalogId,
-          getManifestTimeZone(files)
-        )
+        renderConfigFields(container, scriptId, catalogId)
         fillConfigForm(container, catalogId, config.entries)
       }
 
@@ -2136,37 +2006,18 @@
         if (entries.length === 0) return
         const [entry] = entries
         const values = configToFormValues(catalogId, entry)
-        // Placeholder shipped in the config.gs template.
-        const hasPlaceholder = values.email === 'you@example.com'
-        if (hasPlaceholder) values.email = userEmail
         for (const el of container.querySelectorAll('.cfg-field')) {
           const value = values[el.dataset.key]
           const isMissingOption =
             el.tagName === 'SELECT' &&
             !Array.from(el.options).some((o) => o.value === value)
           if (isMissingOption) {
-            const isDays = /^(lookaheadDays|triggerInterval)$/.test(
-              el.dataset.key
-            )
-            const label = isDays ? `${value} days` : value || '— Not set —'
-            el.add(new Option(label, value))
+            el.add(new Option(value || '— Not set —', value))
           }
           el.value = value
-          // What the form holds now; only fields that differ are saved. The
-          // template placeholder is replaced above, so it counts as an edit:
-          // its baseline is a value no field can hold, so even clearing it saves.
-          el.dataset.initial =
-            hasPlaceholder && el.dataset.key === 'email'
-              ? UNSAVED_BASELINE
-              : el.value
+          // What the form holds now; only fields that differ are saved.
+          el.dataset.initial = el.value
         }
-        for (const el of container.querySelectorAll('.cfg-calendar')) {
-          el.checked = isCalendarIncluded(entry, {
-            id: el.value,
-            primary: el.dataset.primary === 'true',
-          })
-        }
-        if (catalogId === 'calendar-to-briefing-doc') toggleFrequencyFields()
         if (entries.length > 1) {
           container.insertAdjacentHTML(
             'afterbegin',
@@ -2176,138 +2027,8 @@
         }
       }
 
-      function renderConfigFields(container, scriptId, catalogId, timeZone) {
-        if (catalogId === 'calendar-to-briefing-doc') {
-          let calendarListHtml = ''
-          if (userCalendars.length > 0) {
-            calendarListHtml = userCalendars
-              .map(
-                (cal) =>
-                  '<label style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer;">' +
-                  '<input type="checkbox" class="cfg-calendar" value="' +
-                  escapeHtml(cal.id) +
-                  '" data-primary="' +
-                  Boolean(cal.primary) +
-                  '" checked ' +
-                  'style="accent-color:#1a73e8;width:16px;height:16px;" />' +
-                  '<span style="font-size:14px;">' +
-                  escapeHtml(cal.name) +
-                  (cal.primary
-                    ? ' <span style="font-size:11px;color:#5f6368;">(primary)</span>'
-                    : '') +
-                  '</span></label>'
-              )
-              .join('')
-          } else {
-            calendarListHtml =
-              '<p style="font-size:13px;color:#5f6368;">Sign in first to load your calendars, or all calendars will be included by default.</p>'
-          }
-
-          // The script runs in its project's zone, which may not be the browser's.
-          let timeZoneHelp = "Times are in the project's time zone"
-          if (timeZone) timeZoneHelp = `Times are in ${timeZone}`
-          if (timeZone !== BROWSER_TIME_ZONE) {
-            timeZoneHelp +=
-              '. To change it, open the project in Apps Script and go to Project Settings.'
-          }
-          const defaultEmail = escapeHtml(userEmail)
-
-          container.innerHTML =
-            '<div class="field-group">' +
-            '<label>Calendars to include</label>' +
-            '<div style="max-height:200px;overflow-y:auto;border:1px solid #dadce0;border-radius:4px;padding:8px 12px;">' +
-            calendarListHtml +
-            '</div>' +
-            '<div class="field-help">Uncheck calendars you want to exclude from the briefing. ' +
-            'If you change any box, the briefing covers all calendars except the ones you uncheck, ' +
-            'including calendars this list does not show and calendars you add later.</div>' +
-            '</div>' +
-            '<div class="field-row">' +
-            '<div class="field-group">' +
-            '<label>Send briefing to</label>' +
-            '<input type="text" class="cfg-field" data-key="email" value="' +
-            defaultEmail +
-            '" placeholder="you@example.com" />' +
-            '</div>' +
-            '<div class="field-group">' +
-            '<label>Email subject</label>' +
-            '<input type="text" class="cfg-field" data-key="subject" value="Weekly Briefing" placeholder="Weekly Briefing" />' +
-            '</div>' +
-            '</div>' +
-            '<div class="field-row">' +
-            '<div class="field-group">' +
-            '<label>Frequency</label>' +
-            '<select id="cfg-frequency" class="cfg-field" data-key="frequency" onchange="toggleFrequencyFields()">' +
-            '<option value="weekly" selected>Weekly</option>' +
-            '<option value="days">Every N days</option>' +
-            '</select>' +
-            '</div>' +
-            '<div class="field-group" id="cfg-day-group">' +
-            '<label>Day</label>' +
-            '<select class="cfg-field" data-key="triggerDay" id="cfg-triggerDay">' +
-            '<option value="SUNDAY">Sunday</option>' +
-            '<option value="MONDAY" selected>Monday</option>' +
-            '<option value="TUESDAY">Tuesday</option>' +
-            '<option value="WEDNESDAY">Wednesday</option>' +
-            '<option value="THURSDAY">Thursday</option>' +
-            '<option value="FRIDAY">Friday</option>' +
-            '<option value="SATURDAY">Saturday</option>' +
-            '</select>' +
-            '</div>' +
-            '<div class="field-group" id="cfg-interval-group" style="display:none">' +
-            '<label>Every</label>' +
-            '<select class="cfg-field" data-key="triggerInterval" id="cfg-interval">' +
-            '<option value="1">1 day</option>' +
-            '<option value="2">2 days</option>' +
-            '<option value="3">3 days</option>' +
-            '<option value="5">5 days</option>' +
-            '<option value="7">7 days</option>' +
-            '<option value="14">14 days</option>' +
-            '</select>' +
-            '</div>' +
-            '<div class="field-group">' +
-            '<label>At approximately</label>' +
-            '<select class="cfg-field" data-key="triggerHour" id="cfg-triggerHour">' +
-            Array.from({ length: 24 }, (_, h) => {
-              let label
-              if (h === 0) label = '12 AM'
-              else if (h < 12) label = h + ' AM'
-              else if (h === 12) label = '12 PM'
-              else label = h - 12 + ' PM'
-              return (
-                '<option value="' +
-                h +
-                '"' +
-                (h === 7 ? ' selected' : '') +
-                '>' +
-                label +
-                '</option>'
-              )
-            }).join('') +
-            '</select>' +
-            '</div>' +
-            '</div>' +
-            '<div class="field-help" style="margin-top:-8px;margin-bottom:12px;">' +
-            escapeHtml(timeZoneHelp) +
-            '</div>' +
-            '<div class="field-group">' +
-            '<label>Look ahead days</label>' +
-            '<select class="cfg-field" data-key="lookaheadDays" id="cfg-lookahead">' +
-            '<option value="3">3 days</option>' +
-            '<option value="5">5 days</option>' +
-            '<option value="7" selected>7 days</option>' +
-            '<option value="10">10 days</option>' +
-            '<option value="14">14 days</option>' +
-            '<option value="30">30 days</option>' +
-            '</select>' +
-            '<div class="field-help">How many days ahead to include in the briefing.</div>' +
-            '</div>' +
-            '<button class="btn btn-primary" onclick="saveConfig(\'' +
-            scriptId +
-            "', '" +
-            catalogId +
-            '\')">Save Configuration</button>'
-        } else if (catalogId === 'gmail-to-drive-by-labels') {
+      function renderConfigFields(container, scriptId, catalogId) {
+        if (catalogId === 'gmail-to-drive-by-labels') {
           let triggerLabelHtml, processedLabelHtml
           const triggerSelectId = 'cfg-triggerLabel-' + scriptId
           const processedSelectId = 'cfg-processedLabel-' + scriptId
@@ -2543,13 +2264,6 @@
               .filter((el) => el.value !== el.dataset.initial)
               .map((el) => [el.dataset.key, el.value])
           )
-          const calendars = Array.from(
-            form.querySelectorAll('.cfg-calendar')
-          ).map((el) => ({
-            id: el.value,
-            primary: el.dataset.primary === 'true',
-            checked: el.checked,
-          }))
 
           // Fetch current project content
           const files = await readProjectFiles(scriptId)
@@ -2568,8 +2282,7 @@
           const configSource = applyFormToConfig(
             catalogId,
             currentSource,
-            values,
-            calendars
+            values
           )
 
           // Upload only when something changed
@@ -2594,9 +2307,8 @@
           }
 
           // What was just saved is the new baseline, so changing a field back
-          // afterwards still counts as an edit. A sent field may not have been
-          // written (an unused schedule field is skipped), so it gets a baseline
-          // no field can hold: the next save sends it again.
+          // afterwards still counts as an edit. A sent field gets a baseline no
+          // field can hold, so the next save sends it again.
           for (const el of form.querySelectorAll('.cfg-field')) {
             if (el.dataset.key in values) el.dataset.initial = UNSAVED_BASELINE
           }
@@ -2867,14 +2579,20 @@
         const codeFile = data.files.find((f) => f?.name === 'code')
         if (!codeFile) return null
         const source = String(codeFile.source || '')
-        const otherOwner = SCRIPT_CATALOG.find(
+        // A removed tool's project is never reusable, even if its code also
+        // mentions the selected tool's trigger.
+        const removedOwner = REMOVED_SCRIPTS.find(
           (other) =>
             other.id !== catalogEntry.id && source.includes(other.triggerFn)
         )
-        if (otherOwner && !source.includes(catalogEntry.triggerFn)) {
-          return otherOwner
-        }
-        return null
+        if (removedOwner) return removedOwner
+        if (source.includes(catalogEntry.triggerFn)) return null
+        return (
+          SCRIPT_CATALOG.find(
+            (other) =>
+              other.id !== catalogEntry.id && source.includes(other.triggerFn)
+          ) || null
+        )
       }
 
       function isProjectCompatibleWithCatalog(catalogEntry, data) {
@@ -3164,10 +2882,15 @@
           // Refuse a project whose code clearly belongs to a different catalog
           // script (it names another entry's trigger function but not this one's).
           const source = String(codeFile.source || '')
-          const owner = SCRIPT_CATALOG.find(
-            (s) => s.id !== catalogId && source.includes(s.triggerFn)
-          )
-          if (owner && !source.includes(entry.triggerFn)) {
+          const owner = findConflictingCatalogOwner(entry, data)
+          if (owner && REMOVED_SCRIPTS.includes(owner)) {
+            showStatus(
+              'error',
+              `❌ Project <code>${escapeHtml(scriptId)}</code> looks like <strong>${escapeHtml(owner.name)}</strong>, which this page no longer offers. It was not changed.`
+            )
+            return
+          }
+          if (owner) {
             showStatus(
               'error',
               `❌ Project <code>${escapeHtml(scriptId)}</code> looks like <strong>${escapeHtml(owner.name)}</strong>, not <strong>${escapeHtml(entry.name)}</strong>. Choose the matching script type.`
@@ -3253,7 +2976,6 @@
           onSuccess: () => {
             authGeneration++
             // Clear prior account's UI/deployment state before loading fresh data.
-            userEmail = ''
             userCalendars = []
             userGmailLabels = []
             deployedScripts.clear()
@@ -3274,7 +2996,6 @@
             // Show Step 2 now that we're authenticated
             document.getElementById('step2-card').style.display = ''
             // Fetch user data and detect existing deployments in parallel
-            fetchUserEmail()
             fetchUserCalendars()
             fetchGmailLabels()
             loadExistingDeployments()
@@ -3442,7 +3163,7 @@
           `<span class="spinner" style="border-color:rgba(26,115,232,.3);border-top-color:#1a73e8;"></span> Uploading files for <strong>${escapeHtml(projectTitle)}</strong>${progress}…`
         )
 
-        // All scripts use an hourly trigger. Schedule logic lives in config.gs.
+        // All scripts use an hourly trigger.
         const setupSource = buildSetupSource(script.triggerFn)
 
         // The upload replaces every file, so an existing project's config.gs,
