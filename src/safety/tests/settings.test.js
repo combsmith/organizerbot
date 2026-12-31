@@ -171,12 +171,41 @@ describe('lists', () => {
     'exa mple.com',
     '.example.com',
     'example.com.',
+    'example.com;friend@example.org',
+    'mailto:friend@example.com',
+    'from:friend@example.com',
+    'fri\u200bend@example.com',
+    'foo;bar@example.com',
+    '=?utf-8?q?a?=@example.com',
+    'friend@example.com.',
+    'example.c0m',
+    'jos\u00e9@acme.es',
     '["friend@example.com", 5]',
     '["friend@example.com"',
   ])('sender list %j is reported, not ignored', (value) => {
     const { settings, log } = readList('PROTECTED_SENDERS', value)
     expect(settings.sendersUnreadable).toBe(true)
     expect(log).toContain('[invalid-setting] PROTECTED_SENDERS')
+  })
+
+  test.each([
+    ['friend@example.com', 'friend@example.com'],
+    ["o'neil@acme.com", "o'neil@acme.com"],
+    ['ann.doe+x@acme.co.uk', 'ann.doe+x@acme.co.uk'],
+    ['a_b-c@acme.com', 'a_b-c@acme.com'],
+    ["'alerts@example.com", "'alerts@example.com"],
+    ['@school.example.com', 'kid@school.example.com'],
+    ['example.com', 'kid@example.com'],
+    ['example.xn--p1ai', 'kid@example.xn--p1ai'],
+  ])('entry %j is accepted and protects %j', (entry, from) => {
+    const { settings } = readList('PROTECTED_SENDERS', entry)
+    expect(settings.sendersUnreadable).toBe(false)
+    expect(settings.protectedSenders).toEqual([entry])
+    const { addresses, unreadable } = safety.safetySenderAddresses(from)
+    expect(unreadable).toBe(false)
+    expect(
+      safety.safetyMatchesSender(addresses[0], settings.protectedSenders)
+    ).toBe(true)
   })
 
   test('one bad entry keeps the good ones and is named in the log', () => {

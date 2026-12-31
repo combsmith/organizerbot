@@ -68,11 +68,11 @@ function safetyLogInvalid(logger, key, message) {
 
 function safetyIsSenderEntry(entry) {
   const at = entry.lastIndexOf('@')
-  const user = entry.slice(0, Math.max(at, 0))
-  return (
-    /^[^\s@<>,"()*]*$/.test(user) &&
-    /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(entry.slice(at + 1))
-  )
+  // An address counts only if the From header parser would return it unchanged.
+  // Any other entry could never match, and would protect nothing silently.
+  return at > 0
+    ? safetyParseAddressPart(entry) === entry
+    : safetyIsHost(entry.slice(at + 1))
 }
 
 /** Splits a list setting into lower-case entries and ones it cannot read. */
@@ -681,11 +681,11 @@ function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
   if (reason && !(worksWhenInvalid && isStopped)) {
     return { ok: false, reason }
   }
-  let removedTrigger = false
+  let hadTrigger = false
   try {
-    removedTrigger = safetyOwnTriggers(install).length > 0
+    hadTrigger = safetyOwnTriggers(install).length > 0
   } catch (error) {
-    removedTrigger = false
+    hadTrigger = false
   }
   let failure = null
   try {
@@ -695,6 +695,14 @@ function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
     install.services.Logger.log(
       '[safety] ' + name + '() failed: ' + safetyErrorText(error)
     )
+  }
+  let removedTrigger = false
+  if (hadTrigger) {
+    try {
+      removedTrigger = safetyOwnTriggers(install).length === 0
+    } catch (error) {
+      removedTrigger = false
+    }
   }
   if (failure === 'error' || failure === 'triggers-left') {
     install.services.Logger.log(
@@ -762,7 +770,7 @@ function safetyRestoreTriggers(install, savedNames) {
   if (!Array.isArray(names)) throw new Error('SAFETY_PAUSED is not a list')
   const schedules = safetySavedSchedules(install)
   const existing = safetyOwnHandlers(install)
-  for (const handler of names) {
+  for (const handler of new Set(names)) {
     if (!safetyHas(install.tool.triggers, handler)) continue
     if (existing.includes(handler)) {
       Logger.log('[safety] Kept the existing trigger for ' + handler)
@@ -882,6 +890,7 @@ if (typeof module !== 'undefined' && module.exports) {
     safetyOptIn,
     safetySenderAddress,
     safetySenderAddresses,
+    safetyMatchesSender,
     safetyMayRemoveLabel,
     safetyUnmatchedLabels,
     safetyCheckThread,

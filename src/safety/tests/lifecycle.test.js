@@ -219,6 +219,15 @@ describe('while step 5 of the detection rule stops the retention tool', () => {
     expect(install.logText()).not.toMatch(/removed the trigger/)
   })
 
+  test('a case L log does not say removed when deleteTrigger throws', () => {
+    const install = caseL()
+    install.scriptApp.deleteTrigger = () => {
+      throw new Error('busy')
+    }
+    safety.safetyPauseAll(install)
+    expect(install.logText()).not.toMatch(/removed the trigger/)
+  })
+
   test('a case L log says the trigger was removed', () => {
     const install = caseL()
     safety.safetyPauseAll(install)
@@ -305,6 +314,19 @@ describe('safetyResumeAll', () => {
     const install = createInstall('ingester', {
       properties: {
         SAFETY_PAUSED: '["processDriveFilesWithAiIngester","myOwnFunction"]',
+      },
+    })
+    safety.safetyResumeAll(install)
+    expect(install.scriptApp.__handlers()).toEqual([
+      'processDriveFilesWithAiIngester',
+    ])
+  })
+
+  test('creates one trigger when SAFETY_PAUSED names a handler twice', () => {
+    const install = createInstall('ingester', {
+      properties: {
+        SAFETY_PAUSED:
+          '["processDriveFilesWithAiIngester","processDriveFilesWithAiIngester"]',
       },
     })
     safety.safetyResumeAll(install)
