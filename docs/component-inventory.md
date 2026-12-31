@@ -65,16 +65,18 @@
 
 The `deploy/index.html` is a monolithic static SPA. Key logical sections:
 
-| Section                       | Description                                                          |
-| ----------------------------- | -------------------------------------------------------------------- |
-| **Step 1: Authentication**    | Google Identity Services sign-in button, token management            |
-| **Step 2: Script Selection**  | Checkboxes for each script, version badges, deploy/update buttons    |
-| **Step 3: Configuration**     | Dynamic forms per script type with resource pickers                  |
-| **Gmail Config Form**         | Label selector, Doc picker, Folder picker, batch size, multi-config  |
-| **Calendar-to-Sheets Config** | Calendar selector, Spreadsheet picker, sheet name                    |
-| **Resource Creation Modals**  | Create Gmail labels, Google Docs, Drive folders, Spreadsheets inline |
-| **Google Picker Integration** | Browse and select Drive resources via Google Picker API              |
-| **Version Management**        | Detect outdated deployments, offer in-place updates                  |
+| Section                       | Description                                                                 |
+| ----------------------------- | --------------------------------------------------------------------------- |
+| **Step 1: Authentication**    | Google Identity Services sign-in button, token management                   |
+| **Step 2: Script Selection**  | Checkboxes for each script, version badges, deploy/update buttons           |
+| **Step 3: Configuration**     | Dynamic forms per script type with resource pickers                         |
+| **Gmail Config Form**         | Label selector, Doc picker, Folder picker, batch size, multi-config         |
+| **Calendar-to-Sheets Config** | Calendar selector, Spreadsheet picker, sheet name                           |
+| **Resource Creation Modals**  | Create Gmail labels, Google Docs, Drive folders, Spreadsheets inline        |
+| **Google Picker Integration** | Browse and select Drive resources via Google Picker API                     |
+| **Gemini Key Steps**          | Numbered steps for adding the key in Apps Script; the page never handles it |
+| **Uninstall**                 | Steps for stopping a tool; the page cannot check triggers                   |
+| **Version Management**        | Detect outdated deployments, offer in-place updates                         |
 
 ## Shared Test Infrastructure
 

@@ -815,6 +815,97 @@ test.describe('write lock', () => {
   })
 })
 
+test.describe('Update checks the project first', () => {
+  async function openUpdatable(page) {
+    const state = await openPage(page, {
+      tool: TOOLS.sheets,
+      files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
+    })
+    await expect(page.locator('#btn-update-project-1')).toBeVisible()
+    return state
+  }
+
+  async function expectRefused(page, state, message) {
+    const btn = page.locator('#btn-update-project-1')
+    await btn.click()
+    await expect(page.locator('.status-error')).toContainText(message)
+    expect(state.puts).toBe(0)
+    await expect(btn).toBeEnabled()
+    await expect(btn).toHaveText('Update')
+    await expect
+      .poll(() => page.evaluate(() => projectWriteInFlight))
+      .toBe(false)
+  }
+
+  test('a project whose code.gs was renamed is left alone', async ({
+    page,
+  }) => {
+    const state = await openUpdatable(page)
+    state.files = state.files.map((f) =>
+      f.name === 'code' ? { ...f, name: 'Main' } : f
+    )
+    await expectRefused(page, state, 'does not contain this tool')
+  })
+
+  test('a project that holds another tool is left alone', async ({ page }) => {
+    const state = await openUpdatable(page)
+    state.files = deployedFiles(TOOLS.gmail, GMAIL_CONFIG)
+    await expectRefused(page, state, 'does not contain this tool')
+  })
+
+  test('a project without a settings file is left alone', async ({ page }) => {
+    const state = await openUpdatable(page)
+    state.files = state.files.filter((f) => f.name !== 'config')
+    await expectRefused(page, state, 'Could not find your settings file')
+  })
+
+  test('a failed project read sends nothing', async ({ page }) => {
+    const state = await openUpdatable(page)
+    state.contentResponse = { status: 500, body: {} }
+    await expectRefused(page, state, 'Update failed')
+  })
+
+  test('a project read without files sends nothing', async ({ page }) => {
+    const state = await openUpdatable(page)
+    state.contentResponse = { status: 200, body: {} }
+    await expectRefused(page, state, 'no file list')
+  })
+})
+
+test('the project card fits a 375px phone with Update showing', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 800 })
+  await openPage(page, {
+    tool: TOOLS.sheets,
+    files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
+  })
+  await expect(page.locator('#btn-update-project-1')).toBeVisible()
+  await expect(page.locator('#btn-uninstall-project-1')).toBeVisible()
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth)
+  ).toBeLessThanOrEqual(375)
+})
+
+test('the Uninstall label escapes the tool name', async ({ page }) => {
+  await openPage(page, {
+    tool: TOOLS.sheets,
+    files: deployedFiles(TOOLS.sheets, SHEETS_CONFIG),
+  })
+  const label = await page.evaluate(() => {
+    const id = 'calendar-to-sheets'
+    scriptCatalog.find((s) => s.id === id).name = '<i>Evil</i>"'
+    document.getElementById('config-card-project-1').remove()
+    renderedConfigCards.clear()
+    renderConfigCards([{ scriptId: 'project-1', catalogId: id, title: 'T' }])
+    return document
+      .getElementById('btn-uninstall-project-1')
+      .getAttribute('aria-label')
+  })
+  expect(label).toBe('Uninstall <i>Evil</i>"')
+  expect(await page.locator('#config-card-project-1 i').count()).toBe(0)
+})
+
 test.describe('a tool that is no longer offered (#795)', () => {
   const files = () => deployedFiles(REMOVED_TOOL, REMOVED_CONFIG)
 

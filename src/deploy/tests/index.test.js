@@ -93,10 +93,16 @@ describe('toolCatalogFromManifest', () => {
     version: '1.2.3',
     description: 'Does things.',
     files: ['code.gs'],
+    manifest: { runtimeVersion: 'V8' },
     scopes: ['https://www.googleapis.com/auth/drive'],
     run: { function: 'main', schedule: 'Every hour' },
+    install: { function: 'begin', instructions: 'Choose `begin`.' },
+    stop: { function: null, instructions: 'Delete the trigger.' },
+    risk: { level: 'low', reason: 'Only adds rows.' },
+    touches: { reads: 'A.', changes: 'B.', sends: 'C.', trashes: 'D.' },
     settings: [],
   }
+  const setting = (key, store) => ({ key, store })
 
   test('returns what the page needs for each tool', () => {
     expect(toolCatalogFromManifest({ tools: [tool] })).toEqual([
@@ -108,8 +114,37 @@ describe('toolCatalogFromManifest', () => {
         files: ['code.gs'],
         scopes: ['https://www.googleapis.com/auth/drive'],
         triggerFn: 'main',
+        schedule: 'Every hour',
+        manifest: { runtimeVersion: 'V8' },
+        install: { function: 'begin', instructions: 'Choose `begin`.' },
+        stop: { function: null, instructions: 'Delete the trigger.' },
+        risk: { level: 'low', reason: 'Only adds rows.' },
+        touches: { reads: 'A.', changes: 'B.', sends: 'C.', trashes: 'D.' },
+        safetyFiles: null,
+        keepsConfig: false,
+        needsGeminiKey: false,
       },
     ])
+  })
+
+  test('works out who owns config.gs, the Gemini key and safety files', () => {
+    const [entry] = toolCatalogFromManifest({
+      tools: [
+        {
+          ...tool,
+          settings: [
+            setting('rules', 'config'),
+            setting('GEMINI_API_KEY', 'scriptProperty'),
+          ],
+          safety: { files: ['safety-sheet.gs', 'appsscript.json'] },
+        },
+      ],
+    })
+    expect(entry).toMatchObject({
+      keepsConfig: true,
+      needsGeminiKey: true,
+      safetyFiles: ['safety-sheet.gs', 'appsscript.json'],
+    })
   })
 
   test('the catalog is tools.json', () => {
@@ -134,6 +169,72 @@ describe('toolCatalogFromManifest', () => {
     ],
     ['no function to run', { tools: [{ ...tool, run: undefined }] }],
     ['an unsafe function', { tools: [{ ...tool, run: { function: 'a()' } }] }],
+    ...['../code.gs', 'code', 'a b.gs', 'code.gs?x', 'x.html', null].map(
+      (file) => [
+        `the file name ${file}`,
+        { tools: [{ ...tool, files: ['code.gs', file] }] },
+      ]
+    ),
+    [
+      'a shipped starting settings file',
+      { tools: [{ ...tool, files: ['code.gs', 'safety-settings.gs'] }] },
+    ],
+    [
+      'a fetched safety-settings file',
+      {
+        tools: [
+          { ...tool, safety: { files: ['safety.gs', 'safety-settings.gs'] } },
+        ],
+      },
+    ],
+    [
+      'a file in both the code and the safety files',
+      {
+        tools: [
+          { ...tool, files: ['code.gs'], safety: { files: ['code.gs'] } },
+        ],
+      },
+    ],
+    [
+      'a setup.gs the page also writes',
+      {
+        tools: [
+          {
+            ...tool,
+            files: ['code.gs', 'setup.gs'],
+            install: { ...tool.install, function: 'setup', generated: true },
+          },
+        ],
+      },
+    ],
+    ['no manifest', { tools: [{ ...tool, manifest: undefined }] }],
+    [
+      'a manifest file elsewhere',
+      { tools: [{ ...tool, manifest: { file: '../x.json' } }] },
+    ],
+    [
+      'no install function',
+      { tools: [{ ...tool, install: { instructions: 'x' } }] },
+    ],
+    [
+      'a generated install function the page does not write',
+      { tools: [{ ...tool, install: { ...tool.install, generated: true } }] },
+    ],
+    ['no stop steps', { tools: [{ ...tool, stop: { function: null } }] }],
+    [
+      'an unknown risk level',
+      { tools: [{ ...tool, risk: { level: 'none', reason: 'x' } }] },
+    ],
+    [
+      'an incomplete summary',
+      { tools: [{ ...tool, touches: { ...tool.touches, trashes: '' } }] },
+    ],
+    [
+      'an unsafe safety file',
+      { tools: [{ ...tool, safety: { files: ['../x.gs'] } }] },
+    ],
+    ['no settings list', { tools: [{ ...tool, settings: undefined }] }],
+    ['a null setting', { tools: [{ ...tool, settings: [null] }] }],
     ['one bad entry among good ones', { tools: [tool, {}] }],
   ])('refuses %s', (_, manifest) => {
     expect(() => toolCatalogFromManifest(manifest)).toThrow('tools.json')
