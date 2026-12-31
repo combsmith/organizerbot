@@ -475,7 +475,9 @@ function safetySenderAddresses(from) {
   )
   if (text === null) return { addresses: [], unreadable: true }
   const addresses = []
-  let unreadable = false
+  // A comment inside a word (john.(team)doe@example.com) would drop part of
+  // the mailbox, so the header cannot be trusted.
+  let unreadable = /[^\s<>,;(]\([^)]*\)[^\s<>,;()]/.test(text)
   for (const part of text.split(/[\s<>,;()]+/)) {
     if (!part.includes('@')) continue
     const address = safetyParseAddressPart(part)

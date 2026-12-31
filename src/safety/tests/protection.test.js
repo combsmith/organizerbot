@@ -20,6 +20,13 @@ const failing = () => {
   throw new Error('Gmail is unavailable')
 }
 
+test('a comment inside a word makes the From header unreadable', () => {
+  const { unreadable } = safety.safetySenderAddresses(
+    'john.(team)doe@example.com'
+  )
+  expect(unreadable).toBe(true)
+})
+
 describe('sender address', () => {
   test.each([
     'friend@example.com',
