@@ -215,7 +215,7 @@ function safetyDetectMode(install, properties, mirror) {
   // 1. The Script Property
   const saved = safetyText(properties, 'SAFETY_DEFAULTS')
   if (saved !== null) {
-    return safetyIsMode(properties.SAFETY_DEFAULTS) ? saved : 'invalid'
+    return safetyIsMode(saved) ? saved : 'invalid'
   }
   // 2. The mirror
   if (safetyIsMode(mirror)) return mirror
@@ -425,6 +425,12 @@ function safetyDomainEnd(token, start) {
       safetyIsLetter(token[dot + 2])
     ) {
       let end = dot + 1
+      if (token.startsWith('xn--', end)) {
+        // A punycode top-level domain holds digits and hyphens too.
+        end = domainEnd
+        while (end > dot + 5 && token[end - 1] === '-') end--
+        return end
+      }
       while (end < domainEnd && safetyIsLetter(token[end])) end++
       return end
     }
@@ -443,7 +449,10 @@ function safetySenderAddress(from) {
     .trim()
     .toLowerCase()
   const inBrackets = [...text.matchAll(/<([^<>@\s]+@[^<>@\s]+)>/g)]
-  if (inBrackets.length > 0) return inBrackets[inBrackets.length - 1][1]
+  if (inBrackets.length > 0) {
+    // Punctuation before the closing bracket is not part of the host.
+    return inBrackets[inBrackets.length - 1][1].replace(/[^a-z0-9]+$/, '')
+  }
   for (const part of text.split(/[\s<>,"]+/)) {
     const token = part.replace(/^'+/, '')
     for (
