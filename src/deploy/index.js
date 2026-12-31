@@ -383,7 +383,9 @@ function toolCatalogFromManifest(manifest) {
     /^[a-z0-9-]+$/.test(tool.id) &&
     /^[a-zA-Z_]\w*$/.test(tool.run?.function ?? '') &&
     Array.isArray(tool?.files) &&
-    Array.isArray(tool?.scopes)
+    tool?.files?.length > 0 &&
+    Array.isArray(tool?.scopes) &&
+    tool?.scopes?.length > 0
   if (!Array.isArray(tools) || !tools.length || !tools.every(isUsable)) {
     throw new Error('tools.json is not a usable tool manifest')
   }
