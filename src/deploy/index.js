@@ -407,7 +407,8 @@ function toolCatalogFromManifest(manifest) {
     (tool.safety === undefined ||
       isFileList(
         tool.safety?.files,
-        (f) => isScript(f) || f === 'appsscript.json'
+        (f) =>
+          (isScript(f) && f !== 'safety-settings.gs') || f === 'appsscript.json'
       ))
   if (!Array.isArray(tools) || !tools.length || !tools.every(isUsable)) {
     throw new Error('tools.json is not a usable tool manifest')
@@ -544,9 +545,9 @@ function buildDeployFiles({
     return [{ name: 'appsscript', type: 'JSON', source }, ...code, ...safety]
   }
 
-  // An HTML file may share a name with one of ours; it is still the user's.
-  const isSameFile = (a, b) =>
-    a.name === b.name && (a.type === 'HTML') === (b.type === 'HTML')
+  // A file is identified by name and type: an HTML or JSON file may share a
+  // name with one of ours; it is still the user's.
+  const isSameFile = (a, b) => a.name === b.name && a.type === b.type
   const kept = existing.map((file) => {
     const latest = [...code, ...safety].find((f) => isSameFile(f, file))
     const isSettings = file.name === 'config' && keepsConfig

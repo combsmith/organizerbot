@@ -179,6 +179,14 @@ describe('toolCatalogFromManifest', () => {
       'a shipped starting settings file',
       { tools: [{ ...tool, files: ['code.gs', 'safety-settings.gs'] }] },
     ],
+    [
+      'a fetched safety-settings file',
+      {
+        tools: [
+          { ...tool, safety: { files: ['safety.gs', 'safety-settings.gs'] } },
+        ],
+      },
+    ],
     ['no manifest', { tools: [{ ...tool, manifest: undefined }] }],
     [
       'a manifest file elsewhere',
