@@ -524,6 +524,7 @@ test.describe('deploy index.html', () => {
   test('does not request email or profile scopes', async ({ page }) => {
     await signIn(page)
     const scope = await page.evaluate(() => window.__scopeUsed)
+    expect(typeof scope).toBe('string')
     const scopes = scope.split(/\s+/)
     for (const identityScope of [
       'email',
