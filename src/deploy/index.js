@@ -382,7 +382,9 @@ function toolCatalogFromManifest(manifest) {
   // File names become part of a URL, so nothing else is accepted.
   const isScript = (file) => isText(file) && /^[\w-]+\.gs$/.test(file)
   const isFileList = (files, isAllowed) =>
-    Array.isArray(files) && files.length > 0 && files.every(isAllowed)
+    Array.isArray(files) &&
+    files.length > 0 &&
+    files.every((file) => isAllowed(file))
   const isUsable = (tool) =>
     [tool?.id, tool?.name, tool?.version, tool?.description].every(isText) &&
     /^[a-z0-9-]+$/.test(tool.id) &&
@@ -390,6 +392,7 @@ function toolCatalogFromManifest(manifest) {
     isFileList(tool.files, (f) => isScript(f) && f !== 'safety-settings.gs') &&
     isFileList(tool.scopes, isText) &&
     Array.isArray(tool.settings) &&
+    tool.settings.every((s) => s !== null && typeof s === 'object') &&
     (tool.manifest?.file === 'appsscript.json' ||
       isText(tool.manifest?.runtimeVersion)) &&
     isFunction(tool.run?.function) &&

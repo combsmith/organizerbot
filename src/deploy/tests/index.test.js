@@ -214,6 +214,7 @@ describe('toolCatalogFromManifest', () => {
       { tools: [{ ...tool, safety: { files: ['../x.gs'] } }] },
     ],
     ['no settings list', { tools: [{ ...tool, settings: undefined }] }],
+    ['a null setting', { tools: [{ ...tool, settings: [null] }] }],
     ['one bad entry among good ones', { tools: [tool, {}] }],
   ])('refuses %s', (_, manifest) => {
     expect(() => toolCatalogFromManifest(manifest)).toThrow('tools.json')
