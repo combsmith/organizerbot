@@ -70,8 +70,11 @@ function safetyIsSenderEntry(entry) {
   const at = entry.lastIndexOf('@')
   // An address counts only if the From header parser would return it unchanged.
   // Any other entry could never match, and would protect nothing silently.
+  // Wildcards and a leading "-" or "#" are legal in an address, but in a list
+  // they are far more likely a mistake.
   return at > 0
-    ? safetyParseAddressPart(entry) === entry
+    ? /^['_a-z0-9][^*?%|]*$/.test(entry) &&
+        safetyParseAddressPart(entry) === entry
     : safetyIsHost(entry.slice(at + 1))
 }
 
@@ -96,6 +99,10 @@ function safetyParseList(raw, isValidEntry) {
     if (entry !== null && isValidEntry(entry)) entries.push(entry)
     else unreadable.push(typeof item === 'string' ? item : JSON.stringify(item))
   }
+  // Only separators, such as ",": a list was meant, but nothing can be read.
+  if (items.length && !entries.length && !unreadable.length) {
+    unreadable.push(raw)
+  }
   return { entries, unreadable }
 }
 
@@ -105,7 +112,8 @@ function safetyParseList(raw, isValidEntry) {
  * 'nothing' when its value is not accepted: then no mail may be processed.
  */
 function safetyReadSettings(tool, mode, properties, startingSettings, logger) {
-  const isSafe = mode === 'safe'
+  // Anything but a clear 'legacy' gets the safe defaults.
+  const isSafe = mode !== 'legacy'
   const uses = (key) => tool.settings.includes(key)
   const raw = (key) =>
     uses(key) ? safetyRawSetting(key, properties, startingSettings) : null
@@ -140,8 +148,18 @@ function safetyReadSettings(tool, mode, properties, startingSettings, logger) {
 
   const readScopePreset = () => {
     if (!uses('SCOPE_PRESET')) return null
-    const value = raw('SCOPE_PRESET')
-    if (value === null) return isSafe ? 'new-mail' : null
+    const value = raw('SCOPE_PRESET') || (isSafe ? 'new-mail' : null)
+    if (value === null) return null
+    const start = safetyText(properties, 'SAFETY_SCOPE_START')
+    if (value === 'new-mail' && start !== null && !/^\d{10}$/.test(start)) {
+      safetyLogInvalid(
+        logger,
+        'SAFETY_SCOPE_START',
+        'must be a time in seconds. Clear it to start again from the last 7 ' +
+          'days. No mail is processed.'
+      )
+      return 'nothing'
+    }
     if (['new-mail', 'test-label', 'custom'].includes(value)) return value
     safetyLogInvalid(
       logger,
@@ -181,7 +199,11 @@ function safetyReadSettings(tool, mode, properties, startingSettings, logger) {
  * otherwise it could pass the daily cap (ADR decision 6).
  */
 function safetyDryRunMayStart(usedMs) {
-  return usedMs + safetyDryRunClaimMs <= safetyDryRunDailyCapMs
+  return (
+    Number.isFinite(usedMs) &&
+    usedMs >= 0 &&
+    usedMs + safetyDryRunClaimMs <= safetyDryRunDailyCapMs
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +297,7 @@ function safetyWriteMode(install, mode) {
   if (
     mode === 'safe' &&
     install.tool.settings.includes('SCOPE_PRESET') &&
-    !script.getProperty('SAFETY_SCOPE_START')
+    !safetyText(script.getProperties(), 'SAFETY_SCOPE_START')
   ) {
     const start = Math.floor((Date.now() - safetyScopeLookbackMs) / 1000)
     script.setProperty('SAFETY_SCOPE_START', String(start))
@@ -287,7 +309,7 @@ function safetySaveDetectedMode(install, mode, properties, mirror) {
   const needsScopeStart =
     mode === 'safe' &&
     install.tool.settings.includes('SCOPE_PRESET') &&
-    !properties.SAFETY_SCOPE_START
+    !safetyText(properties, 'SAFETY_SCOPE_START')
   if (
     properties.SAFETY_DEFAULTS === mode &&
     mirror === mode &&
@@ -407,7 +429,7 @@ function safetyIsHost(host) {
   const labels = host.split('.')
   if (
     labels.length < 2 ||
-    !labels.every((label) => /^[a-z0-9-]+$/.test(label))
+    !labels.every((label) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(label))
   ) {
     return false
   }
@@ -477,7 +499,7 @@ function safetySenderAddresses(from) {
   const addresses = []
   // A comment inside a word (john.(team)doe@example.com) would drop part of
   // the mailbox, so the header cannot be trusted.
-  let unreadable = /[^\s<>,;(]\([^)]*\)[^\s<>,;()]/.test(text)
+  let unreadable = /[^\s<>,;(]\([^()]*\)[^\s<>,;()]/.test(text)
   for (const part of text.split(/[\s<>,;()]+/)) {
     if (!part.includes('@')) continue
     const address = safetyParseAddressPart(part)
@@ -583,6 +605,13 @@ function safetyCheckThread(thread, settings) {
 
 /** Why an action is refused when dry run is off, or null if it is allowed. */
 function safetyRefusal({ action, settings, thread, labelName }) {
+  // Gmail's own labels move mail, so they are not label changes.
+  const isSystemLabel = /^(inbox|trash|spam)$/i.test(
+    String(labelName ?? '').trim()
+  )
+  if (/^(add|remove)Label$/.test(action) && isSystemLabel) {
+    return 'unknown-action'
+  }
   if (action === 'addLabel') return null
   if (action === 'removeLabel') {
     return safetyMayRemoveLabel(labelName, settings) ? null : 'protected-label'

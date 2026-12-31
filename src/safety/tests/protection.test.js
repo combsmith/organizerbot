@@ -609,3 +609,28 @@ describe('generated threads and rules', () => {
     expect(seen.allowed).toBeGreaterThan(100)
   })
 })
+
+describe('system labels are not label changes', () => {
+  const settings = settingsWith()
+  const thread = createMailThread({ from: ['a@example.org'] })
+  test.each([
+    ['removeLabel', 'INBOX'],
+    ['addLabel', 'TRASH'],
+    ['addLabel', 'Spam'],
+  ])('%s %s is refused', (action, labelName) => {
+    const result = safety.safetyMayAct({ action, settings, thread, labelName })
+    expect(result.allowed).toBe(false)
+    expect(result.whenLive.reason).toBe('unknown-action')
+  })
+
+  test('an ordinary label is still allowed', () => {
+    expect(
+      safety.safetyMayAct({
+        action: 'addLabel',
+        settings,
+        thread,
+        labelName: 'Receipts',
+      }).allowed
+    ).toBe(true)
+  })
+})

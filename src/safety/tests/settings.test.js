@@ -182,6 +182,14 @@ describe('lists', () => {
     'jos\u00e9@acme.es',
     '["friend@example.com", 5]',
     '["friend@example.com"',
+    '*@bank.com',
+    '%@bank.com',
+    'a*@bank.com',
+    '-alerts@bank.com',
+    '#alerts@bank.com',
+    '-bank.com',
+    ',',
+    '[""]',
   ])('sender list %j is reported, not ignored', (value) => {
     const { settings, log } = readList('PROTECTED_SENDERS', value)
     expect(settings.sendersUnreadable).toBe(true)
@@ -218,6 +226,20 @@ describe('lists', () => {
     expect(log).toContain('*.example.org')
   })
 
+  test('a list of only separators is reported even with a starting list', () => {
+    const install = createInstall('retention', {
+      properties: { SAFETY_DEFAULTS: 'legacy', PROTECTED_SENDERS: ',' },
+      startingSettings: { PROTECTED_SENDERS: 'bank.com' },
+    })
+    const { settings } = safety.safetyStartRun(install)
+    expect(settings.sendersUnreadable).toBe(true)
+  })
+
+  test('an empty JSON list is valid', () => {
+    const { settings } = readList('PROTECTED_SENDERS', '[]')
+    expect(settings.sendersUnreadable).toBe(false)
+  })
+
   test('a label list with an entry that is not text is unreadable', () => {
     const { settings } = readList('PROTECTED_LABELS', '["Family", null]')
     expect(settings.protectedLabels).toEqual(['family'])
@@ -234,7 +256,71 @@ describe('safetyDryRunMayStart', () => {
     [14 * MINUTE + 1, false],
     [20 * MINUTE, false],
     [Number.NaN, false],
+    [-1, false],
+    [null, false],
+    ['', false],
+    [undefined, false],
   ])('%d ms used today: %s', (used, expected) => {
     expect(safety.safetyDryRunMayStart(used)).toBe(expected)
+  })
+})
+
+describe('unknown mode and damaged scope start', () => {
+  const tool = {
+    settings: [
+      'DRY_RUN',
+      'TRASH_ENABLED',
+      'RETENTION_PURGE_ENABLED',
+      'SCOPE_PRESET',
+    ],
+  }
+  const logger = { log: jest.fn() }
+  test.each([null, undefined, 'Safe'])(
+    'mode %j gets the safe defaults',
+    (mode) => {
+      const settings = safety.safetyReadSettings(tool, mode, {}, {}, logger)
+      expect(settings.dryRun).toBe(true)
+      expect(settings.trashEnabled).toBe(false)
+      expect(settings.retentionPurgeEnabled).toBe(false)
+    }
+  )
+
+  test.each(['0', '1', '-5', 'abc'])(
+    'SAFETY_SCOPE_START %j processes nothing',
+    (value) => {
+      const { settings, log } = read('classifier', 'safe', {
+        SAFETY_SCOPE_START: value,
+      })
+      expect(settings.scopePreset).toBe('nothing')
+      expect(log).toContain('SAFETY_SCOPE_START')
+    }
+  )
+
+  test('a 10-digit or missing start is new-mail', () => {
+    expect(
+      read('classifier', 'safe', { SAFETY_SCOPE_START: '1700000000' }).settings
+        .scopePreset
+    ).toBe('new-mail')
+    expect(read('classifier', 'safe').settings.scopePreset).toBe('new-mail')
+  })
+
+  test('a single space is replaced by safetyStartRun', () => {
+    const install = createInstall('classifier', {
+      properties: { SAFETY_DEFAULTS: 'safe', SAFETY_SCOPE_START: ' ' },
+    })
+    const { settings } = safety.safetyStartRun(install)
+    expect(settings.scopePreset).toBe('new-mail')
+    expect(
+      install.services.PropertiesService.getScriptProperties().getProperty(
+        'SAFETY_SCOPE_START'
+      )
+    ).toMatch(/^\d{10}$/)
+  })
+
+  test('a damaged start on a legacy install without a preset changes nothing', () => {
+    const { settings } = read('retention', 'legacy', {
+      SAFETY_SCOPE_START: 'abc',
+    })
+    expect(settings.scopePreset).toBeNull()
   })
 })
