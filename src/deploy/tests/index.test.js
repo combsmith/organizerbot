@@ -187,6 +187,26 @@ describe('toolCatalogFromManifest', () => {
         ],
       },
     ],
+    [
+      'a file in both the code and the safety files',
+      {
+        tools: [
+          { ...tool, files: ['code.gs'], safety: { files: ['code.gs'] } },
+        ],
+      },
+    ],
+    [
+      'a setup.gs the page also writes',
+      {
+        tools: [
+          {
+            ...tool,
+            files: ['code.gs', 'setup.gs'],
+            install: { ...tool.install, function: 'setup', generated: true },
+          },
+        ],
+      },
+    ],
     ['no manifest', { tools: [{ ...tool, manifest: undefined }] }],
     [
       'a manifest file elsewhere',

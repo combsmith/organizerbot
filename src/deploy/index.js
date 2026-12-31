@@ -385,6 +385,16 @@ function toolCatalogFromManifest(manifest) {
     Array.isArray(files) &&
     files.length > 0 &&
     files.every((file) => isAllowed(file))
+  // A file listed twice, or setup.gs listed while the page writes it, would be
+  // uploaded twice in one project.
+  const hasNoDuplicateUploads = (tool) => {
+    const uploaded = [
+      ...tool.files,
+      ...(tool.safety?.files ?? []).filter((f) => f !== 'appsscript.json'),
+      ...(tool.install.generated ? ['setup.gs'] : []),
+    ]
+    return new Set(uploaded).size === uploaded.length
+  }
   const isUsable = (tool) =>
     [tool?.id, tool?.name, tool?.version, tool?.description].every(isText) &&
     /^[a-z0-9-]+$/.test(tool.id) &&
@@ -412,7 +422,8 @@ function toolCatalogFromManifest(manifest) {
         tool.safety?.files,
         (f) =>
           (isScript(f) && f !== 'safety-settings.gs') || f === 'appsscript.json'
-      ))
+      )) &&
+    hasNoDuplicateUploads(tool)
   if (!Array.isArray(tools) || !tools.length || !tools.every(isUsable)) {
     throw new Error('tools.json is not a usable tool manifest')
   }

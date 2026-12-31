@@ -416,6 +416,7 @@ test('Uninstall by hand for a tool without a stop function', async ({
 test('status messages are in a live region from the start', async ({
   page,
 }) => {
+  await page.route(/^https?:/, (route) => route.abort())
   await servePage(page)
   await page.goto(PAGE_URL)
   await expect(page.locator('[role="status"]:has(> #status-area)')).toHaveCount(
