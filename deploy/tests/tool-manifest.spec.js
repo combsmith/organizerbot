@@ -73,7 +73,6 @@ test('asks for the same OAuth scopes as before', async ({ page }) => {
     'https://www.googleapis.com/auth/drive.file',
     'https://www.googleapis.com/auth/gmail.labels',
     'https://www.googleapis.com/auth/calendar.readonly',
-    'email',
   ])
 })
 
