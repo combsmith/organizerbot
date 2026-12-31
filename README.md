@@ -91,7 +91,7 @@ Enable the **Google Apps Script API** in your Google account at [script.google.c
 #### Deployment steps
 
 1. **Open the deployment page** — visit [organizerbot.combsmith.com/deploy/](https://organizerbot.combsmith.com/deploy/), or serve `deploy/index.html` from an authorized origin.
-2. **Step 1 — Sign in with Google** — grant permission to create/update Apps Script projects, read your Gmail labels and calendars, pick Drive files, and read your email address (requested, but the page does not currently use it). Fork maintainers who want their own client ID: see the GCP setup section below.
+2. **Step 1 — Sign in with Google** — grant permission to create/update Apps Script projects, read your Gmail labels and calendars, and pick Drive files. Fork maintainers who want their own client ID: see the GCP setup section below.
 3. **Step 2 — Choose scripts to deploy** — select one or more starter scripts and click **Deploy to my account**.
    - Projects are created as `OrganizerBot – <Script Name>`.
    - New projects use your browser's time zone (`Etc/UTC` if the browser does not report a usable one).
@@ -151,7 +151,6 @@ In the [Google Cloud Console](https://console.cloud.google.com/), go to **APIs &
    | `https://www.googleapis.com/auth/drive.file`        | Drive Picker selections and projects created by this app (non-sensitive) |
    | `https://www.googleapis.com/auth/gmail.labels`      | Read and create Gmail labels in config dropdowns                         |
    | `https://www.googleapis.com/auth/calendar.readonly` | Read calendar list for config dropdowns                                  |
-   | `email`                                             | Requested by the page but not currently used                             |
 
 3. Add test users while in **Testing** mode, then publish when ready.
 

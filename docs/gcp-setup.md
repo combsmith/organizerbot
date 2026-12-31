@@ -83,7 +83,6 @@ Google Cloud does not provide a public REST or Terraform API for **External** OA
    - `https://www.googleapis.com/auth/drive.file`
    - `https://www.googleapis.com/auth/gmail.labels`
    - `https://www.googleapis.com/auth/calendar.readonly`
-   - `email`
 
    _(Note: only add `drive.readonly` temporarily if deploying before PR #697 merges; PR #697 removes it to avoid CASA verification.)_
 
