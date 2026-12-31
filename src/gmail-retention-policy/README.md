@@ -29,9 +29,10 @@ A lightweight, 2-Stage Google Apps Script engine that classifies incoming emails
 Create a project at [script.google.com](https://script.google.com/), then paste the full contents of each file, unmodified, in this order:
 
 1. [`config.gs`](./config.gs): add a script file named `config`.
-2. [`retention-logic.gs`](./retention-logic.gs): add a script file named `retention-logic`.
-3. [`code.gs`](./code.gs): replace the contents of the default `Code.gs`.
-4. [`appsscript.json`](./appsscript.json): turn on **Project Settings → Show "appsscript.json" manifest file in editor**, then replace its contents.
+2. [`safety.gs`](./safety.gs): add a script file named `safety`. This is shared safety code (settings, protection, pause and uninstall). The tool does not use it yet.
+3. [`retention-logic.gs`](./retention-logic.gs): add a script file named `retention-logic`.
+4. [`code.gs`](./code.gs): replace the contents of the default `Code.gs`.
+5. [`appsscript.json`](./appsscript.json): turn on **Project Settings → Show "appsscript.json" manifest file in editor**, then replace its contents.
 
 The `src/` and `tests/` folders are for local development only. Do not paste them.
 
@@ -48,3 +49,5 @@ The `src/` and `tests/` folders are for local development only. Do not paste the
 ```sh
 cp src/gmail-retention-policy/src/index.js src/gmail-retention-policy/retention-logic.gs
 ```
+
+`safety.gs` is an exact copy of [`src/safety/index.js`](../safety/index.js), shared with the other tools. Edit it there; its header has the copy command.

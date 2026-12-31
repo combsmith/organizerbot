@@ -97,25 +97,26 @@ already made.
 
 ## Files
 
-| File                 | Purpose                                                                           |
-| :------------------- | :-------------------------------------------------------------------------------- |
-| `code.gs`            | Runnable Apps Script entry points and logic.                                      |
-| `config.gs`          | Reads Script Properties into the ingester config.                                 |
-| `gitHubSync.gs`      | GitHub note sync helpers.                                                         |
-| `domain-profiles.gs` | Domain-profile registry: the household domain folders, sub-labels and note paths. |
-| `appsscript.json`    | Manifest (Drive advanced service, OAuth scopes, V8 runtime).                      |
+| File                 | Purpose                                                                              |
+| :------------------- | :----------------------------------------------------------------------------------- |
+| `code.gs`            | Runnable Apps Script entry points and logic.                                         |
+| `config.gs`          | Reads Script Properties into the ingester config.                                    |
+| `gitHubSync.gs`      | GitHub note sync helpers.                                                            |
+| `domain-profiles.gs` | Domain-profile registry: the household domain folders, sub-labels and note paths.    |
+| `safety.gs`          | Shared safety code, copied from `src/safety/index.js`. The tool does not use it yet. |
+| `appsscript.json`    | Manifest (Drive advanced service, OAuth scopes, V8 runtime).                         |
 
 `src/index.js` and `tests/` are the Node/Jest copy and tests. They are not
 part of the Apps Script project (see `.claspignore`).
 
 ## Manual install / upgrade
 
-Copy **all four `.gs` files** plus the manifest into your Apps Script project.
+Copy **all five `.gs` files** plus the manifest into your Apps Script project.
 Apps Script loads every `.gs` file into one shared global scope, so
 `code.gs` and `config.gs` read the registry from `domain-profiles.gs` directly.
 
 ```sh
-cp <path-to-repo>/src/drive-ai-ingester/{code.gs,config.gs,gitHubSync.gs,domain-profiles.gs,appsscript.json} .
+cp <path-to-repo>/src/drive-ai-ingester/{code.gs,config.gs,gitHubSync.gs,domain-profiles.gs,safety.gs,appsscript.json} .
 npx @google/clasp push
 ```
 
