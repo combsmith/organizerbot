@@ -41,7 +41,7 @@ The deployment layer (`deploy/index.html`) is a standalone static HTML page that
 ## Repository Structure
 
 - **Monolith** — single repository, single `package.json`, shared test infrastructure
-- **3 automation scripts** in `src/` (gmail-to-drive, calendar-to-sheets, calendar-to-briefing-doc)
+- **5 automation scripts** in `src/` (gmail-to-drive-by-labels, calendar-to-sheets, gmail-ai-classifier, drive-ai-ingester, gmail-retention-policy)
 - **1 deployment utility** in `src/deploy/` (programmatic GAS project creation)
 - **1 browser deployment UI** in `deploy/` (static HTML + Playwright E2E tests)
 - **1 legacy GAS installer** in `gas-installer/` (web app-based deployment, older approach)

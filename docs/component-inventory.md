@@ -37,30 +37,11 @@
 | `getConfigs()` / `getConfig(index)`         | code.gs      | Config    | Configuration management with legacy support                                |
 | `SYNC_CONFIGS`                              | config.gs    | Config    | Array of calendar/sheet mapping objects                                     |
 
-### calendar-to-briefing-doc
-
-| Function                                     | File         | Type      | Description                                        |
-| -------------------------------------------- | ------------ | --------- | -------------------------------------------------- |
-| `generateWeeklyBriefing()`                   | code.gs      | GAS Entry | Hourly trigger — checks schedule, generates if due |
-| `generateBriefingForConfig(config, deps)`    | src/index.js | Core      | Main generator for single briefing configuration   |
-| `fetchEvents(calendar, start, end)`          | src/index.js | Core      | Fetch events from single calendar                  |
-| `fetchAllCalendarEvents(config, deps)`       | src/index.js | Core      | Fetch from all/selected calendars with tagging     |
-| `detectConflicts(events)`                    | src/index.js | Core      | Identify overlapping calendar events               |
-| `formatConflictWarning(conflicts)`           | src/index.js | Formatter | Format conflict warning text                       |
-| `groupEventsByDay(events, tz)`               | src/index.js | Utility   | Group events by date                               |
-| `formatDayLabel(dateStr)`                    | src/index.js | Formatter | Human-readable date label                          |
-| `formatEventEntry(event)`                    | src/index.js | Formatter | Format single event with emoji indicators          |
-| `formatBriefing(grouped, conflicts, config)` | src/index.js | Formatter | Assemble complete briefing text                    |
-| `emailBriefing(config, body, deps)`          | src/index.js | Core      | Send briefing email via MailApp                    |
-| `shouldRunNow(config, now)`                  | src/index.js | Utility   | Check if briefing should run (day/hour match)      |
-| `getBriefingConfigs_()`                      | code.gs      | Config    | Get briefing configuration array                   |
-| `BRIEFING_CONFIGS`                           | config.gs    | Config    | Array of briefing configuration objects            |
-
 ### Deploy Utility (src/deploy)
 
 | Function                                             | File     | Type         | Description                                        |
 | ---------------------------------------------------- | -------- | ------------ | -------------------------------------------------- |
-| `getScriptCatalog()`                                 | index.js | Catalog      | Returns metadata for all 3 deployable scripts      |
+| `getScriptCatalog()`                                 | index.js | Catalog      | Returns metadata for both deployable scripts       |
 | `getScriptById(id)`                                  | index.js | Catalog      | Look up script by ID                               |
 | `buildProjectContent(scriptId)`                      | index.js | Builder      | Build API-compatible file structure for deployment |
 | `createProject(name, accessToken)`                   | index.js | API          | Create new GAS project via REST API                |
@@ -91,7 +72,6 @@ The `deploy/index.html` is a monolithic static SPA. Key logical sections:
 | **Step 3: Configuration**     | Dynamic forms per script type with resource pickers                  |
 | **Gmail Config Form**         | Label selector, Doc picker, Folder picker, batch size, multi-config  |
 | **Calendar-to-Sheets Config** | Calendar selector, Spreadsheet picker, sheet name                    |
-| **Briefing Config**           | Calendar selection mode, exclusion list, email recipients, schedule  |
 | **Resource Creation Modals**  | Create Gmail labels, Google Docs, Drive folders, Spreadsheets inline |
 | **Google Picker Integration** | Browse and select Drive resources via Google Picker API              |
 | **Version Management**        | Detect outdated deployments, offer in-place updates                  |

@@ -49,19 +49,6 @@ function getScriptCatalog() {
         'https://www.googleapis.com/auth/spreadsheets',
       ],
     },
-    {
-      id: 'calendar-to-briefing-doc',
-      name: 'Calendar to Briefing Doc',
-      description:
-        'Generates a weekly calendar briefing and emails it to configured ' +
-        'recipients, grouped by day with times, locations, attendees, and ' +
-        'conflict warnings. Shows which calendar each event comes from.',
-      files: ['code.gs', 'config.gs'],
-      scopes: [
-        'https://www.googleapis.com/auth/calendar.readonly',
-        'https://www.googleapis.com/auth/gmail.send',
-      ],
-    },
   ]
 }
 
@@ -447,21 +434,6 @@ function buildManifest(timeZone) {
 }
 
 /**
- * Reads the time zone from a project's manifest.
- *
- * @param {Array<{name: string, source: string}>} files - Project files.
- * @returns {string|null} The zone, or null when it cannot be read.
- */
-function getManifestTimeZone(files) {
-  const manifest = files.find((f) => f.name === 'appsscript')
-  try {
-    return JSON.parse(manifest.source).timeZone || null
-  } catch {
-    return null
-  }
-}
-
-/**
  * Builds the complete file list for a deploy. The API replaces the whole
  * project, so any file left out of this list is deleted.
  *
@@ -522,12 +494,6 @@ function buildDeployFiles({
 // Where each script's config.gs declares its array of entries, and how to
 // declare it when the file does not.
 const CONFIG_DECLARATIONS = {
-  'calendar-to-briefing-doc': {
-    name: 'BRIEFING_CONFIGS',
-    pattern: /\bBRIEFING_CONFIGS\s*=\s*/,
-    indent: '',
-    declare: (entries) => `var BRIEFING_CONFIGS = ${entries}\n`,
-  },
   'gmail-to-drive-by-labels': {
     name: 'getProcessConfig',
     pattern: /\bfunction\s+getProcessConfig\s*\(\s*\)\s*\{\s*return[ \t]*/,
@@ -546,15 +512,6 @@ const CONFIG_DECLARATIONS = {
 // Form field → config.gs key. `fallback` is the value the script itself uses
 // when the key is missing.
 const CONFIG_FIELDS = {
-  'calendar-to-briefing-doc': [
-    { field: 'lookaheadDays', key: 'lookaheadDays', fallback: 7 },
-    { field: 'email', key: 'emailRecipients', fallback: [] },
-    { field: 'subject', key: 'emailSubject', fallback: 'Weekly Briefing' },
-    { field: 'frequency', key: 'scheduleFrequency', fallback: 'weekly' },
-    { field: 'triggerHour', key: 'scheduleHour', fallback: 7 },
-    { field: 'triggerDay', key: 'scheduleDay', fallback: 'MONDAY' },
-    { field: 'triggerInterval', key: 'scheduleIntervalDays', fallback: 1 },
-  ],
   'gmail-to-drive-by-labels': [
     { field: 'triggerLabel', key: 'triggerLabel', fallback: '' },
     { field: 'processedLabel', key: 'processedLabel', fallback: '' },
@@ -867,23 +824,6 @@ function parseConfigSource(catalogId, source) {
 }
 
 /**
- * Whether a briefing config entry includes the given calendar.
- *
- * @param {object} entry - A BRIEFING_CONFIGS entry.
- * @param {{id: string, primary?: boolean}} calendar
- * @returns {boolean}
- */
-function isCalendarIncluded(entry, calendar) {
-  if (entry.useAllCalendars) {
-    return !(entry.excludeCalendars || []).includes(calendar.id)
-  }
-  return (
-    entry.calendarId === calendar.id ||
-    (entry.calendarId === 'primary' && Boolean(calendar.primary))
-  )
-}
-
-/**
  * Converts a config entry to the strings shown in the Configure form.
  *
  * @param {string} catalogId - Catalog id of the script.
@@ -893,13 +833,9 @@ function isCalendarIncluded(entry, calendar) {
 function configToFormValues(catalogId, entry) {
   const values = {}
   for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
-    // Hour 0 is midnight; every other falsy value means "use the default".
-    const isSet =
-      Boolean(entry[key]) || (field === 'triggerHour' && entry[key] === 0)
-    const value = isSet ? entry[key] : fallback
-    values[field] = (
-      Array.isArray(value) ? value.join(', ') : String(value)
-    ).trim()
+    const saved = entry[key]
+    const isUnset = saved === undefined || saved === null || saved === ''
+    values[field] = String(isUnset ? fallback : saved).trim()
   }
   return values
 }
@@ -939,12 +875,10 @@ function formatConfigLiteral(value, indent) {
  * @param {string} catalogId - Catalog id of the script.
  * @param {string} source - Current contents of config.gs.
  * @param {Object<string, string>} values - Form field → value.
- * @param {Array<{id: string, primary?: boolean, checked: boolean}>} [calendars]
- *   Calendars listed in the briefing form.
  * @returns {string} New contents of config.gs.
  * @throws {Error} When the current contents cannot be read safely.
  */
-function applyFormToConfig(catalogId, source, values, calendars = []) {
+function applyFormToConfig(catalogId, source, values) {
   const config = parseConfigSource(catalogId, source)
   if (!config) {
     throw new Error(
@@ -953,45 +887,15 @@ function applyFormToConfig(catalogId, source, values, calendars = []) {
   }
   const { entries, span } = config
   const isNew = entries.length === 0
-  const isBriefing = catalogId === 'calendar-to-briefing-doc'
-  const newEntry = isBriefing
-    ? { useAllCalendars: true, excludeCalendars: [] }
-    : {}
-  const entry = isNew ? newEntry : { ...entries[0] }
+  const entry = isNew ? {} : { ...entries[0] }
   const saved = configToFormValues(catalogId, entry)
   let changed = isNew && !span
 
-  if (calendars.some((c) => c.checked !== isCalendarIncluded(entry, c))) {
-    changed = true
-    // Exclusions for calendars the form could not list must survive.
-    const unlisted = (
-      (entry.useAllCalendars && entry.excludeCalendars) ||
-      []
-    ).filter((id) => !calendars.some((c) => c.id === id))
-    const unchecked = calendars.filter((c) => !c.checked).map((c) => c.id)
-    entry.useAllCalendars = true
-    entry.excludeCalendars = [...unlisted, ...unchecked]
-    delete entry.calendarId
-  }
-
-  const unusedField =
-    values.frequency === 'days' ? 'triggerDay' : 'triggerInterval'
   for (const { field, key, fallback } of CONFIG_FIELDS[catalogId]) {
     const value = (values[field] ?? saved[field]).trim()
     if (value !== saved[field]) changed = true
     else if (!isNew) continue
-    if (isNew && field === unusedField) continue
-    if (Array.isArray(fallback)) {
-      entry[key] = value
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean)
-    } else if (typeof fallback === 'number') {
-      const number = Number.parseInt(value, 10)
-      entry[key] = Number.isNaN(number) ? fallback : number
-    } else {
-      entry[key] = value || fallback
-    }
+    entry[key] = value || fallback
   }
   if (!changed) return source
 
@@ -1029,12 +933,10 @@ module.exports = {
   FALLBACK_TIME_ZONE,
   resolveTimeZone,
   buildManifest,
-  getManifestTimeZone,
   buildDeployFiles,
   findConfigFile,
   hasComment,
   parseConfigSource,
-  isCalendarIncluded,
   configToFormValues,
   applyFormToConfig,
 }

@@ -840,7 +840,7 @@ describe('computeDeployButtonState', () => {
     expect(
       computeDeployButtonState({
         hasToken: true,
-        checkedIds: ['calendar-to-briefing-doc'],
+        checkedIds: ['calendar-to-sheets'],
         deployedIds: ['gmail-to-drive-by-labels'],
       })
     ).toEqual({
@@ -870,7 +870,7 @@ describe('computeDeployButtonState', () => {
     expect(
       computeDeployButtonState({
         hasToken: true,
-        checkedIds: ['gmail-to-drive-by-labels', 'calendar-to-briefing-doc'],
+        checkedIds: ['gmail-to-drive-by-labels', 'calendar-to-sheets'],
         deployedIds: ['gmail-to-drive-by-labels'],
         needsUpdateIds: ['gmail-to-drive-by-labels'],
       })

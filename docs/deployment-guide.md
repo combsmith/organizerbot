@@ -25,7 +25,7 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 
 **Deploying again:** Re-deploy and Update replace only `code.gs` and `setup.gs`. The project's `config.gs`, manifest (including its time zone) and any files the user added are kept. If the existing project cannot be read, Re-deploy stops without uploading anything.
 
-**Time zone:** Schedules run in the project's time zone, which the Configure form shows. If the browser does not report a usable zone, new projects use `Etc/UTC`. To change the zone of an existing project, use Project Settings in the GAS editor.
+**Time zone:** Scripts run in the project's time zone. If the browser does not report a usable zone, new projects use `Etc/UTC`. To change the zone of an existing project, use Project Settings in the GAS editor.
 
 **OAuth Scopes Required:**
 
@@ -35,7 +35,7 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 | `drive.file`        | Drive Picker selections and projects this app created |
 | `gmail.labels`      | Read existing Gmail labels and create new ones        |
 | `calendar.readonly` | Read calendar list for dropdowns                      |
-| `email`             | Identify the signed-in user                           |
+| `email`             | Requested by the page but not currently used          |
 
 **Features:**
 
@@ -63,11 +63,10 @@ A Google Apps Script web app that fetches source from GitHub and creates project
 
 After deployment, users must configure time-based triggers in the GAS editor:
 
-| Script                   | Trigger Function              | Recommended Schedule                    |
-| ------------------------ | ----------------------------- | --------------------------------------- |
-| gmail-to-drive-by-labels | `storeEmailsAndAttachments`   | Every 5-15 minutes                      |
-| calendar-to-sheets       | `syncAllCalendarsToSheetsGAS` | Every 15-60 minutes                     |
-| calendar-to-briefing-doc | `generateWeeklyBriefing`      | Every hour (schedule logic is internal) |
+| Script                   | Trigger Function              | Recommended Schedule |
+| ------------------------ | ----------------------------- | -------------------- |
+| gmail-to-drive-by-labels | `storeEmailsAndAttachments`   | Every 5-15 minutes   |
+| calendar-to-sheets       | `syncAllCalendarsToSheetsGAS` | Every 15-60 minutes  |
 
 ### GCP Setup (Fork Maintainers Only)
 
@@ -81,7 +80,7 @@ If you fork this repository and want the browser deployment to work:
 
 2. **Configure OAuth Consent Screen:**
    - Set to External
-   - Add required scopes (`script.projects`, `drive.file` — remove `drive.readonly` if present, `gmail.labels`, `calendar.readonly`)
+   - Add required scopes (`script.projects`, `drive.file` — remove `drive.readonly` if present, `gmail.labels`, `calendar.readonly`, `email`)
    - Add test users while in Testing mode
 
 3. **Create OAuth Client ID:**

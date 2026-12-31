@@ -258,8 +258,8 @@ jobs:
         and Google Docs — running entirely inside the user's own Google account.
         Flagship scripts include Gmail-to-Drive-by-Labels (archiving labeled
         email and attachments into Docs/Drive with quoted-reply cleaning and
-        content-based de-duplication), Calendar-to-Sheets sync, Calendar-to-
-        Briefing-Doc, and a Gemini-powered semantic email classifier, all
+        content-based de-duplication), Calendar-to-Sheets sync, and a
+        Gemini-powered semantic email classifier, all
         deployable via copy-paste or a browser-based, no-CLI deployment page.
         Target users are individuals and small teams who want to reclaim time
         and keep their digital workspace organized without writing code or
