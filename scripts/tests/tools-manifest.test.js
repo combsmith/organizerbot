@@ -25,7 +25,7 @@ const TOOL_IDS = manifest.tools.map((tool) => tool.id)
 
 /** The setup.gs source the setup page writes for a tool. */
 function generatedSetup(triggerFn) {
-  const [source] = /function buildSetupSource\([\s\S]*?\n {6}\}\n/.exec(
+  const [source] = /^( *)function buildSetupSource\([\s\S]*?\n\1\}\n/m.exec(
     read('deploy', 'index.html')
   )
   return new Function(`${source}\nreturn buildSetupSource`)()(triggerFn)
