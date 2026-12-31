@@ -460,7 +460,10 @@ function safetySenderAddress(from) {
   for (const part of text.split(/[\s<>,"]+/)) {
     // A leading apostrophe is a wrapper only when the part is also closed by
     // one; otherwise it belongs to the local part ('alerts@example.com).
-    const token = /^'+[^']*'+$/.test(part) ? part.replace(/^'+/, '') : part
+    const token =
+      part.startsWith("'") && part.endsWith("'")
+        ? part.replace(/^'+/, '')
+        : part
     for (
       let at = token.lastIndexOf('@');
       at > 0;
