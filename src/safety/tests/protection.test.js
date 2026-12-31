@@ -47,6 +47,15 @@ describe('sender address', () => {
     )
   })
 
+  test('a leading apostrophe in the local part is kept', () => {
+    expect(safety.safetySenderAddress("'alerts@example.com")).toBe(
+      "'alerts@example.com"
+    )
+    expect(safety.safetySenderAddress("'alerts@example.com'")).toBe(
+      'alerts@example.com'
+    )
+  })
+
   test('punctuation before the closing bracket is dropped', () => {
     expect(safety.safetySenderAddress('<me@example.com.>')).toBe(
       'me@example.com'
