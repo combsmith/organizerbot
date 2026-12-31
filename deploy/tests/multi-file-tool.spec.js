@@ -423,3 +423,30 @@ test('status messages are in a live region from the start', async ({
     1
   )
 })
+
+test('tool text on the page is escaped and the key is never asked for', async ({
+  page,
+}) => {
+  await openPage(page)
+  const html = await page.evaluate(() => {
+    const evil = {
+      name: '<i>Name</i>',
+      schedule: '<b>often</b>',
+      triggerFn: 'run',
+      install: { function: 'go', instructions: 'Go.' },
+      stop: { instructions: 'Stop.' },
+    }
+    return {
+      install: buildInstallStepsHtml(evil, 'project-1'),
+      uninstall: buildUninstallStepsHtml(evil, 'project-1'),
+      key: buildKeyStepsHtml('project-1'),
+    }
+  })
+  expect(html.install).toContain('&lt;b&gt;often&lt;/b&gt;')
+  expect(html.install).not.toContain('<b>often</b>')
+  expect(html.uninstall).toContain('&lt;i&gt;Name&lt;/i&gt;')
+  expect(html.uninstall).not.toContain('<i>Name</i>')
+  expect(html.key).toContain('This page never asks for it, and cannot see it')
+  expect(html.key).not.toMatch(/<(input|textarea|form)/)
+  expect(html.key).not.toMatch(/paste (it|your key) (here|on this page)/i)
+})

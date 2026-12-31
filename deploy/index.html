@@ -2242,7 +2242,7 @@
           container.insertAdjacentHTML(
             'beforeend',
             `<div id="config-card-${safeId}" style="border:1px solid #dadce0;border-radius:6px;padding:16px;margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
               <div>
                 <strong style="font-size:14px;">${escapeHtml(p.title)}</strong>
                 <span id="version-info-${safeId}" style="margin-left:8px;"></span>
@@ -2250,7 +2250,7 @@
                    target="_blank" rel="noopener" style="display:block;margin-top:4px;font-size:13px;">
                    Open in Apps Script ↗</a>
               </div>
-              <div style="display:flex;gap:8px;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn btn-outline" onclick="updateScript('${safeId}', '${safeCatalogId}')"
                         id="btn-update-${safeId}" style="display:none;background:#fff8e1;border-color:#f9a825;color:#e37400;">Update</button>
                 ${configureButton}
@@ -2534,6 +2534,16 @@
           if (!tool) throw new Error('This page does not offer this tool')
           const sources = await fetchScriptFiles(tool)
           const existingFiles = await readProjectFiles(scriptId)
+          if (!isProjectCompatibleWithCatalog(tool, { files: existingFiles })) {
+            throw new Error(
+              'This project does not contain this tool, so nothing was changed.'
+            )
+          }
+          if (tool.keepsConfig && !findConfigFile(existingFiles, catalogId)) {
+            throw new Error(
+              'Could not find your settings file, so nothing was changed.'
+            )
+          }
           const updatedFiles = buildToolUpload(tool, sources, existingFiles)
 
           await apiFetch(`${APPS_SCRIPT_API}/projects/${scriptId}/content`, {

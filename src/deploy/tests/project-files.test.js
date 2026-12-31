@@ -296,6 +296,24 @@ describe('step texts', () => {
     expect(text(html)).not.toMatch(/hourly|setup/)
   })
 
+  test('the install schedule and the uninstall name are escaped', () => {
+    const evil = { ...tool, schedule: '<b>often</b>', name: '<i>Name</i>' }
+    const install = buildInstallStepsHtml(evil, 'id-1')
+    expect(install).toContain('&lt;b&gt;often&lt;/b&gt;')
+    expect(install).not.toContain('<b>often</b>')
+    const uninstall = buildUninstallStepsHtml(evil, 'id-1')
+    expect(uninstall).toContain('&lt;i&gt;Name&lt;/i&gt;')
+    expect(uninstall).not.toContain('<i>Name</i>')
+  })
+
+  test('the key steps say the page never asks for the key', () => {
+    const html = buildKeyStepsHtml('id-1')
+    expect(text(html)).toContain(
+      'This page never asks for it, and cannot see it'
+    )
+    expect(text(html)).not.toMatch(/paste (it|your key) (here|on this page)/i)
+  })
+
   test('the uninstall steps say the page cannot check', () => {
     const html = buildUninstallStepsHtml(tool, 'id-1')
     expect(html).toContain('<code>uninstall</code>')
