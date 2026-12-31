@@ -526,6 +526,12 @@ test.describe('deploy index.html', () => {
     const scope = await page.evaluate(() => window.__scopeUsed)
     expect(typeof scope).toBe('string')
     const scopes = scope.split(/\s+/)
+    expect([...scopes].sort()).toEqual([
+      'https://www.googleapis.com/auth/calendar.readonly',
+      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/gmail.labels',
+      'https://www.googleapis.com/auth/script.projects',
+    ])
     for (const identityScope of [
       'email',
       'openid',
