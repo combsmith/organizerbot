@@ -46,6 +46,21 @@ describe('sender address', () => {
       "o'neil@example.com"
     )
   })
+
+  test('punctuation before the closing bracket is dropped', () => {
+    expect(safety.safetySenderAddress('<me@example.com.>')).toBe(
+      'me@example.com'
+    )
+    expect(safety.safetySenderAddress('<me@example.com,>')).toBe(
+      'me@example.com'
+    )
+  })
+
+  test('a punycode top-level domain is kept whole', () => {
+    expect(safety.safetySenderAddress('user@example.xn--p1ai')).toBe(
+      'user@example.xn--p1ai'
+    )
+  })
 })
 
 describe('sender protection', () => {
