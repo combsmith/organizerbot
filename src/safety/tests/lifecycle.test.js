@@ -197,18 +197,32 @@ describe('while step 5 of the detection rule stops the retention tool', () => {
     }
   )
 
-  test('a failed check still stops the emergency stops', () => {
-    const install = caseL()
-    install.services.PropertiesService.getScriptProperties = () => {
-      throw new Error('Properties are unavailable')
+  test.each(['safetyPauseAll', 'safetyUninstall'])(
+    '%s does not act when only the mode check fails',
+    (fn) => {
+      // New install (no mode saved yet): the check must save the mode, and the
+      // busy user lock makes that save fail. Triggers and pausing work fine.
+      const install = classifier()
+      install.userLock.available = false
+      expect(safety[fn](install)).toEqual({ ok: false, reason: 'error' })
+      expect(install.scriptApp.__handlers()).toContain(
+        'processEmailsWithAiClassifier'
+      )
+      expect(safety.safetyIsPaused(install)).toBe(false)
     }
-    expect(safety.safetyPauseAll(install)).toEqual({
-      ok: false,
-      reason: 'error',
-    })
-    expect(install.scriptApp.__handlers()).toEqual([
-      'runGmailRetentionAutomation',
-    ])
+  )
+
+  test('a case B log names the owner step and no removed trigger', () => {
+    const install = caseB()
+    safety.safetyPauseAll(install)
+    expect(install.logText()).toMatch(/must set .*SAFETY_DEFAULTS/i)
+    expect(install.logText()).not.toMatch(/removed the trigger/)
+  })
+
+  test('a case L log says the trigger was removed', () => {
+    const install = caseL()
+    safety.safetyPauseAll(install)
+    expect(install.logText()).toMatch(/removed the trigger/)
   })
 
   test('a later run of an install left with nothing resolves to safe', () => {

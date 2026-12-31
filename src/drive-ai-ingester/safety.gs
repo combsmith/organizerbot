@@ -450,11 +450,14 @@ function safetyParseAddressPart(part) {
   if (token.length > 1 && token.startsWith("'") && token.endsWith("'")) {
     token = token.replace(/^'+/, '')
   }
-  while (token.length > 0 && !/[a-z0-9]$/.test(token))
-    token = token.slice(0, -1)
+  // Only ASCII punctuation is dropped. Any other character makes it unreadable.
+  while (/[!-/:-@[-`{-~]$/.test(token)) token = token.slice(0, -1)
   const at = token.lastIndexOf('@')
   const local = token.slice(0, at)
-  const isLocal = at > 0 && /^[^\s@<>,"()[\]\\;]+$/.test(local)
+  const isLocal =
+    at > 0 &&
+    !local.includes('=?') &&
+    /^[a-z0-9!#$%&'*+/=?^_`|~-]+(\.[a-z0-9!#$%&'*+/=?^_`|~-]+)*$/.test(local)
   return isLocal && safetyIsHost(token.slice(at + 1)) ? token : null
 }
 
@@ -678,6 +681,12 @@ function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
   if (reason && !(worksWhenInvalid && isStopped)) {
     return { ok: false, reason }
   }
+  let removedTrigger = false
+  try {
+    removedTrigger = safetyOwnTriggers(install).length > 0
+  } catch (error) {
+    removedTrigger = false
+  }
   let failure = null
   try {
     failure = action()
@@ -693,12 +702,15 @@ function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
     )
   }
   if (reason === 'mode-unclear') {
-    // The trigger they remove was part of the evidence for the mode.
+    // A removed trigger was part of the evidence for the mode.
     install.services.Logger.log(
       '[safety] The owner must set the Script Property SAFETY_DEFAULTS to safe ' +
-        'or legacy before using the tool again: ' +
-        name +
-        '() removed the trigger that showed how this install was set up.'
+        'or legacy before using the tool again.' +
+        (removedTrigger
+          ? ' ' +
+            name +
+            '() removed the trigger that showed how this install was set up.'
+          : '')
     )
   }
   return { ok: failure === null, reason: failure }
