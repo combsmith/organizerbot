@@ -402,78 +402,89 @@ function safetyOptIn(install) {
 // Protection (ADR decision 1)
 // ---------------------------------------------------------------------------
 
-function safetyIsLetter(ch) {
-  return ch >= 'a' && ch <= 'z'
-}
-
-function safetyIsDomainChar(ch) {
-  return (
-    safetyIsLetter(ch) || (ch >= '0' && ch <= '9') || ch === '.' || ch === '-'
-  )
-}
-
-/** End of the longest domain that starts at `start`, or -1 if there is none. */
-function safetyDomainEnd(token, start) {
-  let domainEnd = start
-  while (domainEnd < token.length && safetyIsDomainChar(token[domainEnd])) {
-    domainEnd++
+/** Whether `host` is a plain ASCII host name that ends in a top-level domain. */
+function safetyIsHost(host) {
+  const labels = host.split('.')
+  if (
+    labels.length < 2 ||
+    !labels.every((label) => /^[a-z0-9-]+$/.test(label))
+  ) {
+    return false
   }
-  for (let dot = domainEnd - 1; dot > start; dot--) {
-    if (
-      token[dot] === '.' &&
-      safetyIsLetter(token[dot + 1]) &&
-      safetyIsLetter(token[dot + 2])
-    ) {
-      let end = dot + 1
-      if (token.startsWith('xn--', end)) {
-        // A punycode top-level domain holds digits and hyphens too.
-        end = domainEnd
-        while (end > dot + 5 && token[end - 1] === '-') end--
-        return end
-      }
-      while (end < domainEnd && safetyIsLetter(token[end])) end++
-      return end
+  const tld = labels[labels.length - 1]
+  // A punycode top-level domain holds digits and hyphens too.
+  return tld.startsWith('xn--')
+    ? tld.length > 4 && !tld.endsWith('-')
+    : /^[a-z]{2,}$/.test(tld)
+}
+
+/** The text without quoted display names, or null if a quote is not closed. */
+function safetyWithoutDisplayNames(text) {
+  let result = ''
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== '"') {
+      result += text[i++]
+      continue
     }
+    let quoted = ''
+    i++
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] === '\\' && i + 1 < text.length) i++
+      quoted += text[i++]
+    }
+    if (i >= text.length) return null
+    i++
+    // A quoted name before "<" is a display name. Any other quoted text may be
+    // part of an address ("friend"@example.com), so it is read as text.
+    if (!/^\s*</.test(text.slice(i))) result += quoted
   }
-  return -1
+  return result
+}
+
+/** The address in one piece of a header, or null if it cannot be read whole. */
+function safetyParseAddressPart(part) {
+  let token = part.startsWith('mailto:') ? part.slice('mailto:'.length) : part
+  // An apostrophe is a wrapper only when the token is closed by one too;
+  // otherwise it belongs to the local part ('alerts@example.com).
+  if (token.length > 1 && token.startsWith("'") && token.endsWith("'")) {
+    token = token.replace(/^'+/, '')
+  }
+  while (token.length > 0 && !/[a-z0-9]$/.test(token))
+    token = token.slice(0, -1)
+  const at = token.lastIndexOf('@')
+  const local = token.slice(0, at)
+  const isLocal = at > 0 && /^[^\s@<>,"()[\]\\;]+$/.test(local)
+  return isLocal && safetyIsHost(token.slice(at + 1)) ? token : null
 }
 
 /**
- * The lower-case address in a From header, or '' if there is none. This is the
- * classifier's extractSenderAddress_ with two changes, because a missed address
- * here means unprotected mail: the last <address> counts, since a display name
- * can contain one too, and an apostrophe inside an address is part of it.
+ * Every address in a From header, lower-case, outside quoted display names. The
+ * header is `unreadable` when a quote is not closed, no address was found, or a
+ * part that holds "@" is not a whole address with an ASCII host. A missed
+ * address here means unprotected mail, so doubt counts as unreadable.
  */
+function safetySenderAddresses(from) {
+  const text = safetyWithoutDisplayNames(
+    String(from || '')
+      .trim()
+      .toLowerCase()
+  )
+  if (text === null) return { addresses: [], unreadable: true }
+  const addresses = []
+  let unreadable = false
+  for (const part of text.split(/[\s<>,;()]+/)) {
+    if (!part.includes('@')) continue
+    const address = safetyParseAddressPart(part)
+    if (address === null) unreadable = true
+    else addresses.push(address)
+  }
+  return { addresses, unreadable: unreadable || addresses.length === 0 }
+}
+
+/** The first address in a From header, or '' if there is none. */
 function safetySenderAddress(from) {
-  const text = String(from || '')
-    .trim()
-    .toLowerCase()
-  const inBrackets = [...text.matchAll(/<([^<>@\s]+@[^<>@\s]+)>/g)]
-  if (inBrackets.length > 0) {
-    // Punctuation before the closing bracket is not part of the host.
-    let addr = inBrackets[inBrackets.length - 1][1]
-    while (addr.length > 0 && !/[a-z0-9]$/.test(addr)) {
-      addr = addr.slice(0, -1)
-    }
-    return addr
-  }
-  for (const part of text.split(/[\s<>,"]+/)) {
-    // A leading apostrophe is a wrapper only when the part is also closed by
-    // one; otherwise it belongs to the local part ('alerts@example.com).
-    const token =
-      part.startsWith("'") && part.endsWith("'")
-        ? part.replace(/^'+/, '')
-        : part
-    for (
-      let at = token.lastIndexOf('@');
-      at > 0;
-      at = token.lastIndexOf('@', at - 1)
-    ) {
-      const end = safetyDomainEnd(token, at + 1)
-      if (end !== -1) return token.slice(0, end)
-    }
-  }
-  return ''
+  return safetySenderAddresses(from).addresses[0] || ''
 }
 
 /** `example.com` and `@example.com` cover subdomains, `a@example.com` is exact. */
@@ -528,22 +539,33 @@ function safetyReadAll(items, readText) {
 /**
  * Whether a thread may not be archived or trashed. If its senders or labels
  * cannot be read it counts as protected, except on a legacy install that has no
- * protection list, which works as it always has.
+ * protection list, which works as it always has. A list with an entry that
+ * cannot be read protects every thread.
  */
 function safetyCheckThread(thread, settings) {
   const { protectedSenders, protectedLabels } = settings
+  if (
+    settings.sendersUnreadable === true ||
+    settings.labelsUnreadable === true
+  ) {
+    return { protected: true, reason: 'unreadable' }
+  }
   const hasList = protectedSenders.length > 0 || protectedLabels.length > 0
   if (settings.mode === 'legacy' && !hasList) {
     return { protected: false, reason: null }
   }
   try {
-    const addresses = safetyReadAll(thread.getMessages(), (message) =>
-      safetySenderAddress(message.getFrom())
-    )
+    const headers = thread
+      .getMessages()
+      .map((message) => safetySenderAddresses(message.getFrom()))
     const labels = safetyReadAll(thread.getLabels(), (label) => label.getName())
-    if (addresses.length === 0) throw new Error('No messages')
+    if (headers.length === 0) throw new Error('No messages')
+    const addresses = headers.flatMap((header) => header.addresses)
     if (addresses.some((a) => safetyMatchesSender(a, protectedSenders))) {
       return { protected: true, reason: 'protected-sender' }
+    }
+    if (headers.some((header) => header.unreadable)) {
+      throw new Error('A sender cannot be read')
     }
     if (labels.some((name) => safetyMatchesLabel(name, protectedLabels))) {
       return { protected: true, reason: 'protected-label' }
@@ -647,11 +669,13 @@ function safetyRemoveTriggers(install) {
 /**
  * Runs a lifecycle function after the mode check. `action` returns null when it
  * succeeded, or the reason it did not. The emergency stops also work while
- * SAFETY_DEFAULTS is invalid.
+ * SAFETY_DEFAULTS is invalid or step 5 of the detection rule stopped the tool.
+ * They save no mode then.
  */
 function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
   const { reason } = safetyResolveMode(install)
-  if (reason && !(worksWhenInvalid && reason === 'invalid-mode')) {
+  const isStopped = reason === 'invalid-mode' || reason === 'mode-unclear'
+  if (reason && !(worksWhenInvalid && isStopped)) {
     return { ok: false, reason }
   }
   let failure = null
@@ -666,6 +690,15 @@ function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
   if (failure === 'error' || failure === 'triggers-left') {
     install.services.Logger.log(
       '[safety] ' + name + '() did not finish. Please run it again.'
+    )
+  }
+  if (reason === 'mode-unclear') {
+    // The trigger they remove was part of the evidence for the mode.
+    install.services.Logger.log(
+      '[safety] The owner must set the Script Property SAFETY_DEFAULTS to safe ' +
+        'or legacy before using the tool again: ' +
+        name +
+        '() removed the trigger that showed how this install was set up.'
     )
   }
   return { ok: failure === null, reason: failure }
@@ -816,7 +849,13 @@ function safetyUninstall(install) {
  */
 function safetyRecordInstall(install, schedules) {
   const script = install.services.PropertiesService.getScriptProperties()
-  script.setProperty('SAFETY_TRIGGER_SCHEDULES', JSON.stringify(schedules))
+  // Merged, so installing one trigger keeps the schedule of another.
+  const saved = safetySavedSchedules(install)
+  const kept = saved && typeof saved === 'object' && !Array.isArray(saved)
+  script.setProperty(
+    'SAFETY_TRIGGER_SCHEDULES',
+    JSON.stringify({ ...(kept ? saved : {}), ...schedules })
+  )
   script.deleteProperty('SAFETY_PAUSED')
   script.deleteProperty('SAFETY_UNINSTALLED_AT')
 }
@@ -830,6 +869,7 @@ if (typeof module !== 'undefined' && module.exports) {
     safetyStartRun,
     safetyOptIn,
     safetySenderAddress,
+    safetySenderAddresses,
     safetyMayRemoveLabel,
     safetyUnmatchedLabels,
     safetyCheckThread,

@@ -144,19 +144,79 @@ describe('with an invalid SAFETY_DEFAULTS', () => {
   })
 })
 
-test.each(['safetyPauseAll', 'safetyUninstall', 'safetyResumeAll'])(
-  '%s changes nothing while the mode is unclear',
-  (fn) => {
-    const install = createInstall('retention', {
+describe('while step 5 of the detection rule stops the retention tool', () => {
+  // Case L: a trigger and a current config.gs. Case B: no trigger, old config.
+  const caseL = (options = {}) =>
+    createInstall('retention', {
       triggers: ['runGmailRetentionAutomation'],
+      ...options,
     })
-    expect(safety[fn](install)).toEqual({ ok: false, reason: 'mode-unclear' })
+  const caseB = () => createInstall('retention', { config: {} })
+
+  test('resumeAll stops and changes nothing', () => {
+    const install = caseL()
+    expect(safety.safetyResumeAll(install)).toEqual({
+      ok: false,
+      reason: 'mode-unclear',
+    })
     expect(install.scriptApp.__handlers()).toEqual([
       'runGmailRetentionAutomation',
     ])
     expect(install.script.writes).toEqual([])
-  }
-)
+  })
+
+  test('pauseAll works in case L and saves no mode', () => {
+    const install = caseL()
+    expect(safety.safetyPauseAll(install)).toEqual({ ok: true, reason: null })
+    expect(install.scriptApp.__handlers()).toEqual([])
+    expect(pausedNames(install)).toEqual(['runGmailRetentionAutomation'])
+    expect(install.script.getProperty('SAFETY_DEFAULTS')).toBeNull()
+    expect(install.user.writes).toEqual([])
+    expect(install.logText()).toMatch(/must set .*SAFETY_DEFAULTS/i)
+  })
+
+  test('uninstall works in case L and saves no mode', () => {
+    const install = caseL()
+    expect(safety.safetyUninstall(install)).toEqual({ ok: true, reason: null })
+    expect(install.scriptApp.__handlers()).toEqual([])
+    expect(safety.safetyIsPaused(install)).toBe(true)
+    expect(install.script.getProperty('SAFETY_DEFAULTS')).toBeNull()
+    expect(install.user.writes).toEqual([])
+    expect(install.logText()).toMatch(/must set .*SAFETY_DEFAULTS/i)
+  })
+
+  test.each(['safetyPauseAll', 'safetyUninstall'])(
+    '%s works in case B and saves no mode',
+    (fn) => {
+      const install = caseB()
+      expect(safety[fn](install).ok).toBe(true)
+      expect(safety.safetyIsPaused(install)).toBe(true)
+      expect(install.script.getProperty('SAFETY_DEFAULTS')).toBeNull()
+      expect(install.user.writes).toEqual([])
+      expect(install.logText()).toMatch(/must set .*SAFETY_DEFAULTS/i)
+    }
+  )
+
+  test('a failed check still stops the emergency stops', () => {
+    const install = caseL()
+    install.services.PropertiesService.getScriptProperties = () => {
+      throw new Error('Properties are unavailable')
+    }
+    expect(safety.safetyPauseAll(install)).toEqual({
+      ok: false,
+      reason: 'error',
+    })
+    expect(install.scriptApp.__handlers()).toEqual([
+      'runGmailRetentionAutomation',
+    ])
+  })
+
+  test('a later run of an install left with nothing resolves to safe', () => {
+    const install = caseL()
+    safety.safetyUninstall(install)
+    expect(safety.safetyStartRun(install).mode).toBe('safe')
+  })
+})
 
 describe('safetyResumeAll', () => {
   test('restores the triggers on their normal schedules', () => {
@@ -436,5 +496,78 @@ describe('safetyUninstall', () => {
     expect(JSON.parse(left.SAFETY_TRIGGER_SCHEDULES)).toEqual({
       processEmailsWithAiClassifier: { everyMinutes: 5 },
     })
+  })
+
+  test('installing one trigger keeps the schedule of another', () => {
+    const install = classifier()
+    safety.safetyRecordInstall(install, {
+      auditEmailClassifications: { everyHours: 4 },
+    })
+    safety.safetyRecordInstall(install, {
+      processEmailsWithAiClassifier: { everyMinutes: 5 },
+    })
+    safety.safetyPauseAll(install)
+    expect(safety.safetyResumeAll(install).ok).toBe(true)
+    const schedules = schedulesByHandler(install)
+    expect(schedules.auditEmailClassifications).toEqual({ everyHours: 4 })
+    expect(schedules.processEmailsWithAiClassifier).toEqual({ everyMinutes: 5 })
+  })
+
+  test('a damaged saved list is replaced by the new schedules', () => {
+    const install = classifier({
+      properties: { SAFETY_TRIGGER_SCHEDULES: '[1,2]' },
+    })
+    safety.safetyRecordInstall(install, { a: { everyDays: 1 } })
+    expect(
+      JSON.parse(install.script.getProperty('SAFETY_TRIGGER_SCHEDULES'))
+    ).toEqual({ a: { everyDays: 1 } })
+  })
+
+  test('stops the tool before it waits for the script lock', () => {
+    const install = classifier()
+    let atRequest = null
+    const original = install.scriptLock.tryLock
+    install.scriptLock.tryLock = (ms) => {
+      atRequest = {
+        paused: safety.safetyIsPaused(install),
+        handlers: install.scriptApp.__handlers(),
+      }
+      return original(ms)
+    }
+    safety.safetyUninstall(install)
+    expect(atRequest).toEqual({ paused: true, handlers: [OTHER] })
+  })
+
+  test('a waiting resume is judged by the time it was requested', () => {
+    const install = classifier()
+    safety.safetyPauseAll(install)
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1000)
+    // The uninstall finishes at 2000, while the resume waits for the lock.
+    install.scriptLock.onAcquire = () => {
+      install.scriptLock.onAcquire = null
+      install.script.setProperty('SAFETY_UNINSTALLED_AT', '2000')
+      clock.mockReturnValue(3000)
+    }
+    const result = safety.safetyResumeAll(install)
+    clock.mockRestore()
+    expect(result).toEqual({ ok: false, reason: 'uninstalled' })
+    expect(install.scriptApp.__handlers()).toEqual([OTHER])
+  })
+
+  test('the request time is taken before the mode check', () => {
+    const install = classifier()
+    safety.safetyPauseAll(install)
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1000)
+    // The mode check is slow: the uninstall finishes during it.
+    const original = install.services.PropertiesService.getUserProperties
+    install.services.PropertiesService.getUserProperties = () => {
+      install.script.setProperty('SAFETY_UNINSTALLED_AT', '2000')
+      clock.mockReturnValue(3000)
+      install.services.PropertiesService.getUserProperties = original
+      return original()
+    }
+    const result = safety.safetyResumeAll(install)
+    clock.mockRestore()
+    expect(result).toEqual({ ok: false, reason: 'uninstalled' })
   })
 })

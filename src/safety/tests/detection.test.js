@@ -180,6 +180,14 @@ describe('ADR 0002 worked cases', () => {
     }
   )
 
+  test('I: a safe-only property counts when it exists with an empty value', () => {
+    const install = createInstall('classifier', {
+      triggers: ['processEmailsWithAiClassifier'],
+      properties: { SAFETY_SHEET_ID: '' },
+    })
+    expect(safety.safetyStartRun(install).mode).toBe('safe')
+  })
+
   test('J: a reporting function detects before it writes its own trace', () => {
     const install = createInstall('classifier')
     safety.safetyStartRun(install)
@@ -506,6 +514,32 @@ describe('safetyOptIn', () => {
     }
     expect(safety.safetyOptIn(install)).toEqual({ ok: false, reason: 'error' })
     expect(install.logText()).toMatch(/run optIn\(\) again/)
+  })
+
+  test('it writes the mode only while it holds the user lock', () => {
+    const install = createInstall('classifier', {
+      triggers: ['processEmailsWithAiClassifier'],
+    })
+    const heldAtWrite = []
+    const original = install.script.setProperty
+    install.script.setProperty = (key, value) => {
+      if (key === 'SAFETY_DEFAULTS') heldAtWrite.push(install.userLock.held)
+      return original(key, value)
+    }
+    expect(safety.safetyOptIn(install).ok).toBe(true)
+    expect(heldAtWrite[heldAtWrite.length - 1]).toBe(true)
+    expect(heldAtWrite).toEqual(heldAtWrite.map(() => true))
+    expect(install.userLock.held).toBe(false)
+  })
+
+  test('it changes nothing when the user lock is not available', () => {
+    const install = createInstall('classifier', {
+      properties: { SAFETY_DEFAULTS: 'legacy' },
+      userProperties: { [MIRROR]: 'legacy' },
+    })
+    install.userLock.available = false
+    expect(safety.safetyOptIn(install)).toEqual({ ok: false, reason: 'error' })
+    expect(install.script.getProperty('SAFETY_DEFAULTS')).toBe('legacy')
   })
 
   test('it changes nothing while the mode is invalid', () => {

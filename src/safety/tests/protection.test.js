@@ -72,6 +72,100 @@ describe('sender address', () => {
   })
 })
 
+describe('every address in a header', () => {
+  const settings = settingsWith({ protectedSenders: ['friend@example.com'] })
+  const verdict = (from, overrides = {}) =>
+    safety.safetyMayAct({
+      action: 'trash',
+      settings: { ...settings, ...overrides },
+      thread: createMailThread({ from: [from] }),
+    })
+
+  test.each([
+    'Friend <friend@example.com>, Other <o@example.org>',
+    'Other <o@example.org>, Friend <friend@example.com>',
+    'o@example.org, friend@example.com',
+    'friend@example.com (via <o@example.org>)',
+    'o@example.org (via <friend@example.com>)',
+    'Other <o@example.org>; friend@example.com',
+    "<'friend@example.com'>",
+    '<mailto:friend@example.com>',
+    '<MAILTO:Friend@Example.com>',
+    '<"friend"@example.com>',
+    '"friend"@example.com',
+    '"Other" <o@example.org>, <"friend"@example.com>',
+  ])('%s is protected, and neither archive nor trash is allowed', (from) => {
+    expect(safety.safetySenderAddresses(from).addresses).toContain(
+      'friend@example.com'
+    )
+    ;['archive', 'trash'].forEach((action) => {
+      const result = safety.safetyMayAct({
+        action,
+        settings,
+        thread: createMailThread({ from: [from] }),
+      })
+      expect(result.whenLive).toEqual({
+        allowed: false,
+        reason: 'protected-sender',
+      })
+      expect(result.allowed).toBe(false)
+    })
+  })
+
+  test('every address is returned', () => {
+    expect(
+      safety.safetySenderAddresses('A <a@example.com>, B <b@example.org>')
+    ).toEqual({
+      addresses: ['a@example.com', 'b@example.org'],
+      unreadable: false,
+    })
+  })
+
+  test('an address inside a quoted display name is not a sender', () => {
+    expect(
+      safety.safetySenderAddresses('"x <friend@example.com>" <me@example.org>')
+    ).toEqual({ addresses: ['me@example.org'], unreadable: false })
+    expect(
+      verdict('"x <friend@example.com>" <me@example.org>').whenLive
+    ).toEqual({ allowed: true, reason: null })
+  })
+
+  test.each([
+    '<u@bücher.example>',
+    'u@bücher.example',
+    'Other <o@example.org>, <u@bücher.example>',
+    'user@localhost',
+    'a@b@',
+    '<@example.com>',
+    '"unclosed <friend@example.com>',
+    'no address here',
+    '',
+  ])('%j cannot be read, so the thread is protected', (from) => {
+    const result = safety.safetyCheckThread(
+      createMailThread({ from: [from] }),
+      settings
+    )
+    expect(result).toEqual({ protected: true, reason: 'unreadable' })
+    expect(verdict(from).allowed).toBe(false)
+  })
+
+  test('a punycode host matches a punycode entry, a Unicode host is unreadable', () => {
+    const idn = { protectedSenders: ['xn--bcher-kva.example'] }
+    expect(
+      safety.safetyCheckThread(
+        createMailThread({ from: ['<u@xn--bcher-kva.example>'] }),
+        settingsWith(idn)
+      )
+    ).toEqual({ protected: true, reason: 'protected-sender' })
+    expect(
+      safety.safetyCheckThread(
+        createMailThread({ from: ['<u@bücher.example>'] }),
+        settingsWith(idn)
+      ).protected
+    ).toBe(true)
+  })
+})
+
 describe('sender protection', () => {
   const isProtected = (entry, ...from) =>
     safety.safetyCheckThread(
@@ -146,6 +240,38 @@ describe('label protection', () => {
     )
     expect(names).toEqual(['wrok'])
     expect(logs.join()).toMatch(/PROTECTED_LABELS.*wrok/)
+  })
+})
+
+describe('a list that cannot be read', () => {
+  const thread = createMailThread({ from: ['a@example.org'] })
+
+  test.each([{ sendersUnreadable: true }, { labelsUnreadable: true }])(
+    'a legacy install with only unreadable entries is protected: %j',
+    (flags) => {
+      expect(safety.safetyCheckThread(thread, settingsWith(flags))).toEqual({
+        protected: true,
+        reason: 'unreadable',
+      })
+    }
+  )
+
+  test('an undefined protectsThreads counts as protection', () => {
+    const settings = settingsWith({ protectedLabels: ['family'] })
+    delete settings.protectsThreads
+    const friend = createMailThread({
+      from: ['a@example.org'],
+      labels: ['Family'],
+    })
+    ;['archive', 'trash'].forEach((action) =>
+      expect(
+        safety.safetyMayAct({ action, settings, thread: friend }).allowed
+      ).toBe(false)
+    )
+    expect(
+      safety.safetyMayAct({ action: 'archive', settings, thread: friend })
+        .whenLive.reason
+    ).toBe('protected-label')
   })
 })
 
@@ -313,6 +439,17 @@ describe('generated threads and rules', () => {
     'a.b.example.org',
   ]
   const USERS = ['friend', 'bestfriend', 'news']
+  const WRAPPERS = [
+    (a) => a,
+    (a) => `Name <${a}>`,
+    (a) => `<${a}>`,
+    (a) => `<'${a}'>`,
+    (a) => `<mailto:${a}>`,
+    (a) => `"Name, Jr." <${a}>`,
+    (a) => `"${a.split('@')[0]}"@${a.split('@')[1]}`,
+    (a) => `<"${a.split('@')[0]}"@${a.split('@')[1]}>`,
+    (a, others) => `${a} (via <${others[0] || 'x@example.invalid'}>)`,
+  ]
   const LABELS = ['Family', 'Family/Kids', 'Family Tree', 'Work', 'Work/Family']
 
   // The expected answer is worked out from structured data, not by parsing.
@@ -326,16 +463,29 @@ describe('generated threads and rules', () => {
   test('archive and trash are never allowed on a protected thread', () => {
     const random = createRandom(798)
     const pick = (list) => list[Math.floor(random() * list.length)]
+    const wrap = (address, position, all) =>
+      pick(WRAPPERS)(
+        address,
+        all
+          .filter((_, other) => other !== position)
+          .map((a) => `${a.user}@${a.host}`)
+      )
     const some = (max, make) =>
       Array.from({ length: Math.floor(random() * (max + 1)) }, make)
     const flip = (text) => (random() < 0.5 ? text.toUpperCase() : text)
     const seen = { protected: 0, allowed: 0 }
 
     for (let i = 0; i < 5000; i++) {
-      const senders = [
-        ...some(3, () => ({ user: pick(USERS), host: pick(HOSTS) })),
-        { user: pick(USERS), host: pick(HOSTS) },
-      ]
+      // Each message has one to three addresses.
+      const messages = Array.from(
+        { length: 1 + Math.floor(random() * 3) },
+        () =>
+          Array.from({ length: 1 + Math.floor(random() * 3) }, () => ({
+            user: pick(USERS),
+            host: pick(HOSTS),
+          }))
+      )
+      const senders = messages.flat()
       const labels = some(3, () => pick(LABELS))
       const senderRules = some(2, () => ({
         user: random() < 0.5 ? pick(USERS) : '',
@@ -347,8 +497,14 @@ describe('generated threads and rules', () => {
       const mode = pick(['safe', 'legacy'])
 
       const thread = createMailThread({
-        from: senders.map(({ user, host }) =>
-          flip(random() < 0.5 ? `${user}@${host}` : `Name <${user}@${host}>`)
+        from: messages.map((addresses) =>
+          flip(
+            addresses
+              .map(({ user, host }, position) =>
+                wrap(`${user}@${host}`, position, addresses)
+              )
+              .join(pick([', ', '; ']))
+          )
         ),
         labels: labels.map(flip),
       })

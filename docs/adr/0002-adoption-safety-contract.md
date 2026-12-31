@@ -152,7 +152,7 @@ The retention tool has no preset because each of its rules is already a search t
 2. Otherwise, if the User Property mirror `SAFETY_DEFAULTS_MIRROR` holds a valid value, use it, whichever value it holds. Losing or blanking the Script Property must not change an install's mode, even when the starting settings file says otherwise (an owner who set the property to `legacy` on a setup-page project keeps `legacy`).
 3. Otherwise, if the starting settings file sets it, use that value.
 4. Otherwise (no mirror), if `SAFETY_SHEET_ID`, `SAFETY_SCOPE_START` or `SAFETY_DAILY_COUNTERS` exists, the install was safe before and the value is `safe`. `SAFETY_PAUSED` and `SAFETY_TRIGGER_SCHEDULES` prove nothing, because legacy installs write them too. `SAFETY_UNDO_RUN_ID` proves nothing either, because the owner types it in and can do that on a legacy install too.
-5. Otherwise, for the retention tool only: if exactly one of "has its own trigger" and "has no `safetyContract` field" is true, stop, change nothing, log why and ask the owner to set `SAFETY_DEFAULTS` to `safe` or `legacy`. A trigger with a missing field is both true and counts as `legacy`. No trigger and a field present is neither, and counts as `safe`.
+5. Otherwise, for the retention tool only: if exactly one of "has its own trigger" and "has no `safetyContract` field" is true, stop, change nothing, log why and ask the owner to set `SAFETY_DEFAULTS` to `safe` or `legacy`. `pauseAll()` and `uninstall()` still work then (decision 7). A trigger with a missing field is both true and counts as `legacy`. No trigger and a field present is neither, and counts as `safe`.
 6. Otherwise, if there is **any trace of earlier use**, the value is `legacy`.
 7. Otherwise the value is `safe`.
 
@@ -401,7 +401,7 @@ When the owner turns `DRY_RUN` off, live runs classify each item again and pay f
 
 ### 7. Pause, resume and uninstall
 
-All three work on safe and legacy installs. They run the detection rule first (case G). If `SAFETY_DEFAULTS` is invalid, `pauseAll()` and `uninstall()` still work and `resumeAll()` stops (decision 2). They touch only triggers whose function is listed for that tool in [decision 2](#2-new-or-existing-install). Other triggers in the project are left alone.
+All three work on safe and legacy installs. They run the detection rule first (case G). If `SAFETY_DEFAULTS` is invalid, or step 5 of the detection rule stops the retention tool (cases B and L), `pauseAll()` and `uninstall()` still work and `resumeAll()` stops (decision 2). In both cases they save no mode. After a step 5 stop they also log that the owner must set `SAFETY_DEFAULTS` before using the tool again, because the trigger they remove was part of the evidence. If the owner of a case L install sets nothing, a later run finds no trigger and resolves to `safe`, the cautious mode. They touch only triggers whose function is listed for that tool in [decision 2](#2-new-or-existing-install). Other triggers in the project are left alone.
 
 | Function      | Removes                                                                                                                                                                     | Leaves in place                                                                                                                                                                                                                                            |
 | :------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -464,8 +464,8 @@ The maintainer approved these decisions on 2026-12-28.
 - [x] **3. Code location:** `src/safety/index.js`, with an exact copy named `safety.gs` in each tool folder.
 - [x] **4. Setup page:** a generated `safety-settings.gs`, with Script Properties taking priority.
 - [x] **5. Review Sheet and journal:** one Sheet per install, 30 days, 50,000 journal rows per tab.
-- [x] **6. Dry run:** the list of allowed writes, at most 20 Gemini requests per run, the daily caps (200 requests, 2,000 items; the 20-minute run-time cap applies to dry runs only until #810 has measured live use).
-- [x] **7. Lifecycle:** what `pauseAll()`, `resumeAll()` and `uninstall()` remove and leave. On 2026-12-29 the maintainer also approved that `uninstall()` leaves `SAFETY_PAUSED` set. On 2026-12-29 the maintainer also approved that `SAFETY_UNINSTALLED_AT` stops a `resumeAll()` that was requested before an uninstall.
+- [x] **6. Dry run:** the list of allowed writes, at most 20 Gemini requests per run, the daily caps (200 requests, 2,000 items; the 20-minute run-time cap applies to dry runs only until #810 has measured live use). On 2026-12-31 the maintainer also approved that a dry run does not start when less than 6 minutes of its daily allowance is left.
+- [x] **7. Lifecycle:** what `pauseAll()`, `resumeAll()` and `uninstall()` remove and leave. On 2026-12-29 the maintainer also approved that `uninstall()` leaves `SAFETY_PAUSED` set. On 2026-12-29 the maintainer also approved that `SAFETY_UNINSTALLED_AT` stops a `resumeAll()` that was requested before an uninstall. On 2026-12-31 the maintainer also approved that `pauseAll()` and `uninstall()` still work when step 5 stops the retention tool.
 
 Five points are exceptions to "existing installs do not change" and need a clear yes or no:
 
