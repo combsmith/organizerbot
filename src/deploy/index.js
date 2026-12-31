@@ -18,7 +18,7 @@ const APPS_SCRIPT_API_BASE = 'https://script.googleapis.com/v1'
 /**
  * Returns the catalog of deployable scripts, as described in tools.json.
  *
- * @returns {Array<{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}>}
+ * @returns {object[]}
  */
 function getScriptCatalog() {
   return toolCatalogFromManifest(TOOL_MANIFEST)
@@ -28,7 +28,7 @@ function getScriptCatalog() {
  * Looks up a single script entry from the catalog by its `id`.
  *
  * @param {string} scriptId - The `id` of the script (e.g. 'calendar-to-sheets').
- * @returns {{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}|null}
+ * @returns {object|null}
  *   The catalog entry, or `null` if not found.
  */
 function getScriptById(scriptId) {
@@ -372,20 +372,43 @@ function computeDeployButtonState({
  * whole file when an entry is unusable, so the page never shows half a list.
  *
  * @param {*} manifest - Parsed tools.json.
- * @returns {Array<{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}>}
+ * @returns {object[]}
  * @throws {Error} When the manifest cannot be used.
  */
 function toolCatalogFromManifest(manifest) {
   const tools = manifest?.tools
   const isText = (value) => typeof value === 'string' && value !== ''
+  const isFunction = (value) => isText(value) && /^[a-zA-Z_]\w*$/.test(value)
+  // File names become part of a URL, so nothing else is accepted.
+  const isScript = (file) => isText(file) && /^[\w-]+\.gs$/.test(file)
+  const isFileList = (files, isAllowed) =>
+    Array.isArray(files) && files.length > 0 && files.every(isAllowed)
   const isUsable = (tool) =>
     [tool?.id, tool?.name, tool?.version, tool?.description].every(isText) &&
     /^[a-z0-9-]+$/.test(tool.id) &&
-    /^[a-zA-Z_]\w*$/.test(tool.run?.function ?? '') &&
-    Array.isArray(tool?.files) &&
-    tool?.files?.length > 0 &&
-    Array.isArray(tool?.scopes) &&
-    tool?.scopes?.length > 0
+    // safety-settings.gs is only ever written by this page (ADR 0002).
+    isFileList(tool.files, (f) => isScript(f) && f !== 'safety-settings.gs') &&
+    isFileList(tool.scopes, isText) &&
+    Array.isArray(tool.settings) &&
+    (tool.manifest?.file === 'appsscript.json' ||
+      isText(tool.manifest?.runtimeVersion)) &&
+    isFunction(tool.run?.function) &&
+    isText(tool.run.schedule) &&
+    isFunction(tool.install?.function) &&
+    isText(tool.install.instructions) &&
+    // The setup.gs this page writes always calls its function setup().
+    (!tool.install.generated || tool.install.function === 'setup') &&
+    isText(tool.stop?.instructions) &&
+    ['low', 'medium', 'high'].includes(tool.risk?.level) &&
+    isText(tool.risk.reason) &&
+    ['reads', 'changes', 'sends', 'trashes'].every((part) =>
+      isText(tool.touches?.[part])
+    ) &&
+    (tool.safety === undefined ||
+      isFileList(
+        tool.safety?.files,
+        (f) => isScript(f) || f === 'appsscript.json'
+      ))
   if (!Array.isArray(tools) || !tools.length || !tools.every(isUsable)) {
     throw new Error('tools.json is not a usable tool manifest')
   }
@@ -397,6 +420,19 @@ function toolCatalogFromManifest(manifest) {
     files: tool.files,
     scopes: tool.scopes,
     triggerFn: tool.run.function,
+    schedule: tool.run.schedule,
+    manifest: tool.manifest,
+    install: tool.install,
+    stop: tool.stop,
+    risk: tool.risk,
+    touches: tool.touches,
+    // Files only a new install gets, or null for a tool without safety settings.
+    safetyFiles: tool.safety ? tool.safety.files : null,
+    // Without settings in it, config.gs is code that an update must replace.
+    keepsConfig: tool.settings.some((s) => s.store === 'config'),
+    needsGeminiKey: tool.settings.some(
+      (s) => s.key === 'GEMINI_API_KEY' && s.store === 'scriptProperty'
+    ),
   }))
 }
 
@@ -420,80 +456,236 @@ function resolveTimeZone(timeZone) {
 }
 
 /**
- * Builds the appsscript.json manifest for a newly created project.
- * oauthScopes is intentionally omitted: Google infers the scopes from the
- * uploaded code, so runtime permissions are never accidentally restricted.
- * executionApi.access registers the project as API-executable on creation.
+ * Builds the appsscript.json of a newly created project: the tool's own
+ * manifest in the user's time zone.
  *
  * @param {string} timeZone - IANA time zone for the project.
+ * @param {object} toolManifest - The tool's Apps Script manifest.
  * @returns {string} Manifest JSON.
+ * @throws {Error} When the tool's manifest is not an object.
  */
-function buildManifest(timeZone) {
-  return JSON.stringify({
-    timeZone,
-    dependencies: {},
-    exceptionLogging: 'STACKDRIVER',
-    runtimeVersion: 'V8',
-    executionApi: { access: 'MYSELF' },
-  })
+function buildManifest(timeZone, toolManifest) {
+  if (
+    !toolManifest ||
+    typeof toolManifest !== 'object' ||
+    Array.isArray(toolManifest)
+  ) {
+    throw new Error('The Apps Script manifest of this tool cannot be used')
+  }
+  return JSON.stringify({ ...toolManifest, timeZone })
 }
+
+// Starting settings of a new install of a tool with safety settings (ADR 0002,
+// decision 4). The tool reads them on each run; a Script Property wins.
+const SAFETY_STARTING_SETTINGS = { SAFETY_DEFAULTS: 'safe', DRY_RUN: 'true' }
 
 /**
  * Builds the complete file list for a deploy. The API replaces the whole
  * project, so any file left out of this list is deleted.
  *
- * For an existing project only setup.gs and code.gs are replaced. The manifest
- * (which holds the time zone), config.gs and every file the deployer does not
- * own are sent back unchanged. A project holding nothing but the manifest was
- * created but never deployed to, so it is treated as new.
+ * A new project gets every file. In an existing project the tool's code is
+ * replaced and missing code is added. The manifest (which holds the time zone),
+ * a config.gs with settings and every file the deployer does not own are sent
+ * back unchanged. Safety files are refreshed where they exist but never added,
+ * because that would change the settings and permissions of an existing install.
+ * A project holding nothing but the manifest was created but never deployed to,
+ * so it is treated as new.
  *
  * @param {object} params
  * @param {Array<object>|null} params.existingFiles - Current files, or null for
  *   a project that was just created.
  * @param {Array<{name: string, source: string}>} params.sourceFiles - Latest
- *   `code` and `config` template sources.
- * @param {string} params.setupSource - Source for setup.gs.
+ *   source of the tool's files.
+ * @param {Array<{name: string, source: string}>|null} [params.safetyFiles] -
+ *   Latest source of the files only new installs get, or null for a tool
+ *   without safety settings.
+ * @param {string|null} params.setupSource - Source for setup.gs, or null when
+ *   the tool has its own install function.
+ * @param {object} params.manifest - Apps Script manifest for a new project.
  * @param {string} params.timeZone - Time zone for a new project.
  * @param {string} [params.catalogId] - Catalog id of the script. Lets the
  *   deploy recognise settings kept in a file that is not named `config`.
+ * @param {boolean} [params.keepsConfig] - Whether config.gs holds the user's
+ *   settings, rather than code.
  * @returns {Array<{name: string, type: string, source: string}>}
  */
 function buildDeployFiles({
   existingFiles,
   sourceFiles,
+  safetyFiles = null,
   setupSource,
+  manifest,
   timeZone,
   catalogId,
+  keepsConfig = true,
 }) {
-  const latest = [
-    { name: 'appsscript', type: 'JSON', source: buildManifest(timeZone) },
-    { name: 'setup', type: 'SERVER_JS', source: setupSource },
-    ...sourceFiles.map((f) => ({
-      name: f.name,
-      type: 'SERVER_JS',
-      source: f.source,
-    })),
-  ]
+  const toScript = (f) => ({
+    name: f.name,
+    type: 'SERVER_JS',
+    source: f.source,
+  })
+  const code = sourceFiles.map(toScript)
+  if (setupSource) {
+    code.unshift(toScript({ name: 'setup', source: setupSource }))
+  }
+  const safety = (safetyFiles || []).map(toScript)
   const existing = existingFiles || []
-  if (existing.every((f) => f.name === 'appsscript')) return latest
+  if (existing.every((f) => f.name === 'appsscript')) {
+    if (safetyFiles) {
+      const settings = JSON.stringify(SAFETY_STARTING_SETTINGS, null, 2)
+      safety.push(
+        toScript({
+          name: 'safety-settings',
+          source: `var SAFETY_STARTING_SETTINGS = ${settings}\n`,
+        })
+      )
+    }
+    const source = buildManifest(timeZone, manifest)
+    return [{ name: 'appsscript', type: 'JSON', source }, ...code, ...safety]
+  }
 
   // An HTML file may share a name with one of ours; it is still the user's.
   const isSameFile = (a, b) =>
     a.name === b.name && (a.type === 'HTML') === (b.type === 'HTML')
   const kept = existing.map((file) => {
-    const replacement = latest.find((f) => isSameFile(f, file))
-    const isReplaced =
-      replacement && (file.name === 'setup' || file.name === 'code')
-    return isReplaced ? { ...file, source: replacement.source } : file
+    const latest = [...code, ...safety].find((f) => isSameFile(f, file))
+    const isSettings = file.name === 'config' && keepsConfig
+    return latest && !isSettings ? { ...file, source: latest.source } : file
   })
   // Settings kept in another file (say `Config`) must not get a blank twin.
   const hasConfig = Boolean(findConfigFile(existing, catalogId))
-  const missing = latest.filter(
+  const missing = code.filter(
     (f) =>
       !existing.some((e) => isSameFile(e, f)) &&
       !(hasConfig && f.name === 'config')
   )
   return [...kept, ...missing]
+}
+
+/**
+ * Escapes text from tools.json and shows its `backticked` parts as code.
+ *
+ * @param {string} text
+ * @returns {string} HTML.
+ */
+function formatToolText(text) {
+  return escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>')
+}
+
+/**
+ * Builds a link to a deployed project, for use in a list of steps.
+ *
+ * @param {string} scriptId - Apps Script project ID.
+ * @returns {string} HTML.
+ */
+function buildProjectLinkHtml(scriptId) {
+  return (
+    `<a href="https://script.google.com/d/${escapeHtml(scriptId)}/edit" ` +
+    'target="_blank" rel="noopener">Open the project in Apps Script ↗</a>'
+  )
+}
+
+/**
+ * Builds what a user sees before deploying: the risk level in words, and what
+ * the tool reads, changes, sends and trashes. The tool's OAuth scopes are left
+ * out, because Google may ask for more than tools.json lists.
+ *
+ * @param {object} tool - Catalog entry.
+ * @returns {string} HTML.
+ */
+function buildRiskHtml(tool) {
+  const label = { low: 'Low', medium: 'Medium', high: 'High' }[tool.risk.level]
+  const parts = [
+    ['Reads', tool.touches.reads],
+    ['Changes', tool.touches.changes],
+    ['Sends', tool.touches.sends],
+    ['Trashes or deletes', tool.touches.trashes],
+  ]
+  return (
+    `<p id="script-risk-level-${tool.id}">` +
+    `<strong class="risk risk-${tool.risk.level}">${label} risk</strong> ` +
+    `${formatToolText(tool.risk.reason)}</p>` +
+    '<dl>' +
+    parts
+      .map(
+        ([name, text]) =>
+          `<div><dt>${name}</dt> <dd>${formatToolText(text)}</dd></div>`
+      )
+      .join('') +
+    '</dl>' +
+    (tool.safetyFiles
+      ? '<p>A new install starts in dry run: it lists what it would do and ' +
+        'changes none of your mail or files. Deploying to a project you ' +
+        'already have does not change its settings.</p>'
+      : '')
+  )
+}
+
+/**
+ * Builds the steps for adding a Gemini key. The user types it in Apps Script;
+ * this page never handles it.
+ *
+ * @param {string} scriptId - Apps Script project ID.
+ * @returns {string} HTML.
+ */
+function buildKeyStepsHtml(scriptId) {
+  return (
+    '<ol class="setup-steps">' +
+    '<li>Create a key at <a href="https://aistudio.google.com/apikey" ' +
+    'target="_blank" rel="noopener">Google AI Studio ↗</a> and copy it.</li>' +
+    `<li>${buildProjectLinkHtml(scriptId)}</li>` +
+    '<li>Open <strong>Project Settings</strong> (the gear icon).</li>' +
+    '<li>Under <strong>Script Properties</strong>, click ' +
+    '<strong>Add script property</strong>. If the project already has ' +
+    'properties, click <strong>Edit script properties</strong> first.</li>' +
+    '<li>Enter <code>GEMINI_API_KEY</code> as the property and paste your key ' +
+    'as the value. Then click <strong>Save script properties</strong>.</li>' +
+    '</ol>' +
+    '<p>Keep the key in Apps Script. This page never asks for it, and cannot ' +
+    'see it.</p>'
+  )
+}
+
+/**
+ * Builds the steps for running the tool's own install function.
+ *
+ * @param {object} tool - Catalog entry.
+ * @param {string} scriptId - Apps Script project ID.
+ * @returns {string} HTML.
+ */
+function buildInstallStepsHtml(tool, scriptId) {
+  return (
+    `<strong>⏱ Final step: run <code>${tool.install.function}</code></strong>` +
+    '<ol class="setup-steps">' +
+    `<li>${buildProjectLinkHtml(scriptId)}</li>` +
+    `<li>${formatToolText(tool.install.instructions)}</li>` +
+    '</ol>' +
+    `<p>How often the tool then runs: ${escapeHtml(tool.schedule)}.</p>`
+  )
+}
+
+/**
+ * Builds the steps for stopping a tool. Triggers can only be seen and removed
+ * inside Apps Script, so the text never says that the tool has stopped.
+ *
+ * @param {object} tool - Catalog entry.
+ * @param {string} scriptId - Apps Script project ID.
+ * @returns {string} HTML.
+ */
+function buildUninstallStepsHtml(tool, scriptId) {
+  return (
+    `<strong>Stop ${escapeHtml(tool.name)}</strong>` +
+    '<ol class="setup-steps">' +
+    `<li>${buildProjectLinkHtml(scriptId)}</li>` +
+    `<li>${formatToolText(tool.stop.instructions)}</li>` +
+    '<li>Check it: open <strong>Triggers</strong> (the clock icon). The list ' +
+    `should have no trigger for <code>${tool.triggerFn}</code> or any other ` +
+    'function of this tool. Delete any that is left.</li>' +
+    '</ol>' +
+    '<p>This page cannot see the triggers in your project, so only that list ' +
+    'tells you whether the tool still runs. The project, its settings and ' +
+    'everything the tool made stay where they are.</p>'
+  )
 }
 
 // Where each script's config.gs declares its array of entries, and how to
@@ -945,4 +1137,8 @@ module.exports = {
   parseConfigSource,
   configToFormValues,
   applyFormToConfig,
+  buildRiskHtml,
+  buildKeyStepsHtml,
+  buildInstallStepsHtml,
+  buildUninstallStepsHtml,
 }

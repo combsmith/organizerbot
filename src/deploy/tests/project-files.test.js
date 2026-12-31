@@ -13,11 +13,22 @@ const {
   parseConfigSource,
   configToFormValues,
   applyFormToConfig,
+  buildRiskHtml,
+  buildKeyStepsHtml,
+  buildInstallStepsHtml,
+  buildUninstallStepsHtml,
 } = require('../index')
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..')
 const readRepoFile = (...parts) =>
   fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8')
+
+const PAGE_MANIFEST = {
+  dependencies: {},
+  exceptionLogging: 'STACKDRIVER',
+  runtimeVersion: 'V8',
+  executionApi: { access: 'MYSELF' },
+}
 
 const GMAIL = 'gmail-to-drive-by-labels'
 const SHEETS = 'calendar-to-sheets'
@@ -43,7 +54,7 @@ describe('time zone', () => {
   )
 
   test('manifest carries the zone', () => {
-    const source = buildManifest('Asia/Tokyo')
+    const source = buildManifest('Asia/Tokyo', PAGE_MANIFEST)
     expect(JSON.parse(source)).toEqual({
       timeZone: 'Asia/Tokyo',
       dependencies: {},
@@ -52,6 +63,22 @@ describe('time zone', () => {
       executionApi: { access: 'MYSELF' },
     })
   })
+
+  test("the user's zone wins over the one in a tool's own manifest", () => {
+    const own = {
+      timeZone: 'America/Chicago',
+      dependencies: { enabledAdvancedServices: [{ userSymbol: 'Gmail' }] },
+      oauthScopes: ['https://www.googleapis.com/auth/drive'],
+    }
+    expect(JSON.parse(buildManifest('Asia/Tokyo', own))).toEqual({
+      ...own,
+      timeZone: 'Asia/Tokyo',
+    })
+  })
+
+  test.each([undefined, null, 'x', []])('refuses the manifest %p', (bad) =>
+    expect(() => buildManifest('Asia/Tokyo', bad)).toThrow('manifest')
+  )
 })
 
 describe('buildDeployFiles', () => {
@@ -63,6 +90,7 @@ describe('buildDeployFiles', () => {
         { name: 'config', source: 'template' },
       ],
       setupSource: 'new setup',
+      manifest: PAGE_MANIFEST,
       timeZone: 'Europe/Berlin',
     })
   const manifest = {
@@ -132,6 +160,151 @@ describe('buildDeployFiles', () => {
   })
 })
 
+describe('buildDeployFiles for a tool with several files', () => {
+  const script = (name, source) => ({ name, type: 'SERVER_JS', source })
+  const manifest = {
+    name: 'appsscript',
+    type: 'JSON',
+    source: '{"timeZone":"America/New_York"}',
+  }
+  const deploy = (existingFiles, options = {}) =>
+    buildDeployFiles({
+      existingFiles,
+      sourceFiles: ['code', 'config', 'rules', 'safety'].map((name) => ({
+        name,
+        source: `new ${name}`,
+      })),
+      safetyFiles: [{ name: 'safety-sheet', source: 'new sheet' }],
+      setupSource: null,
+      manifest: { runtimeVersion: 'V8' },
+      timeZone: 'Europe/Berlin',
+      catalogId: 'sample-tool',
+      ...options,
+    })
+  const names = (files) => files.map((f) => f.name)
+
+  test('a new project gets every file and starts in dry run', () => {
+    const files = deploy(null)
+    expect(names(files)).toEqual([
+      'appsscript',
+      'code',
+      'config',
+      'rules',
+      'safety',
+      'safety-sheet',
+      'safety-settings',
+    ])
+    const settings = new Function(
+      `${files.at(-1).source}\nreturn SAFETY_STARTING_SETTINGS`
+    )()
+    expect(settings).toEqual({ SAFETY_DEFAULTS: 'safe', DRY_RUN: 'true' })
+  })
+
+  test('a tool without safety settings gets no settings file', () => {
+    expect(names(deploy(null, { safetyFiles: null }))).toEqual([
+      'appsscript',
+      'code',
+      'config',
+      'rules',
+      'safety',
+    ])
+  })
+
+  test('an existing project gains missing code but no safety files', () => {
+    const mine = script('mine', 'custom')
+    expect(
+      deploy([manifest, script('code', 'old'), script('config', 'me'), mine])
+    ).toEqual([
+      manifest,
+      script('code', 'new code'),
+      script('config', 'me'),
+      mine,
+      script('rules', 'new rules'),
+      script('safety', 'new safety'),
+    ])
+  })
+
+  test('an opted-in project gets a fresh sheet file and keeps its settings', () => {
+    const settings = script('safety-settings', 'my settings')
+    const files = deploy([
+      manifest,
+      script('code', 'old'),
+      script('config', 'me'),
+      script('safety-sheet', 'old sheet'),
+      settings,
+    ])
+    expect(files[0]).toEqual(manifest)
+    expect(files).toContainEqual(script('safety-sheet', 'new sheet'))
+    expect(files).toContainEqual(settings)
+  })
+
+  test('config.gs is replaced only when it holds no settings', () => {
+    const existing = [manifest, script('code', 'old'), script('config', 'me')]
+    const configOf = (files) => files.find((f) => f.name === 'config').source
+    expect(configOf(deploy(existing))).toBe('me')
+    expect(configOf(deploy(existing, { keepsConfig: false }))).toBe(
+      'new config'
+    )
+  })
+})
+
+describe('step texts', () => {
+  const tool = {
+    id: 'sample-tool',
+    name: 'Sample <Tool>',
+    triggerFn: 'runSample',
+    schedule: 'Every 5 minutes',
+    install: {
+      function: 'startSample',
+      instructions: 'Run `startSample` <x>.',
+    },
+    stop: { function: 'uninstall', instructions: 'Run `uninstall`.' },
+    risk: { level: 'high', reason: 'Can trash <mail>.' },
+    touches: { reads: 'R <1>.', changes: 'C.', sends: 'S.', trashes: 'T.' },
+    safetyFiles: null,
+  }
+  const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+
+  test('risk is given in words, with all four parts of the summary', () => {
+    const html = buildRiskHtml(tool)
+    expect(text(html)).toContain('High risk')
+    for (const part of ['Reads R &lt;1&gt;.', 'Changes C.', 'Sends S.']) {
+      expect(text(html)).toContain(part)
+    }
+    expect(text(html)).toContain('Trashes or deletes T.')
+    expect(html).not.toContain('<mail>')
+    expect(text(html)).not.toContain('dry run')
+  })
+
+  test('the dry-run start is mentioned only for tools that have one', () => {
+    const html = buildRiskHtml({ ...tool, safetyFiles: ['safety-sheet.gs'] })
+    expect(text(html)).toContain('A new install starts in dry run')
+  })
+
+  test('the key steps link to the project and ask for nothing', () => {
+    const html = buildKeyStepsHtml('id-1')
+    expect(html).toContain('href="https://script.google.com/d/id-1/edit"')
+    expect(html).toContain('GEMINI_API_KEY')
+    expect(html).not.toMatch(/<(input|textarea|form)/)
+  })
+
+  test("the install steps name the tool's own function and schedule", () => {
+    const html = buildInstallStepsHtml(tool, 'id-1')
+    expect(html).toContain('<code>startSample</code>')
+    expect(html).toContain('Every 5 minutes')
+    expect(html).toContain('&lt;x&gt;')
+    expect(text(html)).not.toMatch(/hourly|setup/)
+  })
+
+  test('the uninstall steps say the page cannot check', () => {
+    const html = buildUninstallStepsHtml(tool, 'id-1')
+    expect(html).toContain('<code>uninstall</code>')
+    expect(html).toContain('<code>runSample</code>')
+    expect(text(html)).toContain('cannot see')
+    expect(text(html)).not.toMatch(/(has|is|was|been) (now )?(stopped|removed)/)
+  })
+})
+
 describe('settings kept in a file not named config', () => {
   const manifest = { name: 'appsscript', type: 'JSON', source: '{}' }
   const settings = (name) => ({
@@ -147,6 +320,7 @@ describe('settings kept in a file not named config', () => {
         { name: 'config', source: 'template' },
       ],
       setupSource: 'new setup',
+      manifest: PAGE_MANIFEST,
       timeZone: 'UTC',
       catalogId,
     })

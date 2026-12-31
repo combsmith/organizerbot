@@ -63,15 +63,21 @@
       "install": {
         "function": "setup",
         "generated": true,
-        "instructions": "Open the project in Apps Script, choose `setup` in the function list, click Run and approve the permissions. This creates the hourly trigger."
+        "instructions": "Choose `setup` in the function list, click Run and approve the permissions. This creates the hourly trigger."
       },
       "stop": {
         "function": null,
-        "instructions": "Open the project in Apps Script, open Triggers and delete the trigger for `storeEmailsAndAttachments`."
+        "instructions": "Open Triggers (the clock icon) and delete the trigger for `storeEmailsAndAttachments`."
       },
       "risk": {
         "level": "medium",
         "reason": "Changes labels on the threads you marked, and replaces older copies of a thread in the Doc. It never deletes email."
+      },
+      "touches": {
+        "reads": "Email threads with the label you choose, and their attachments. Also the Doc and folder you choose, so that nothing is saved twice.",
+        "changes": "Adds the email text to your Doc, saves attachments in your folder, and swaps the label on each saved thread.",
+        "sends": "Nothing. It sends no email and uses no service outside your Google account.",
+        "trashes": "No email and no files. When a saved thread is saved again, its older copy in the Doc is replaced."
       },
       "successCheck": "Add the trigger label to one email and run `storeEmailsAndAttachments`. The email text is at the top of the Doc, any attachments are in the folder, and the thread now has the processed label instead of the trigger label."
     },
@@ -122,15 +128,21 @@
       "install": {
         "function": "setup",
         "generated": true,
-        "instructions": "Open the project in Apps Script, choose `setup` in the function list, click Run and approve the permissions. This creates the hourly trigger."
+        "instructions": "Choose `setup` in the function list, click Run and approve the permissions. This creates the hourly trigger."
       },
       "stop": {
         "function": null,
-        "instructions": "Open the project in Apps Script, open Triggers and delete the trigger for `syncAllCalendarsToSheetsGAS`."
+        "instructions": "Open Triggers (the clock icon) and delete the trigger for `syncAllCalendarsToSheetsGAS`."
       },
       "risk": {
         "level": "medium",
         "reason": "Adds, updates and deletes rows in the chosen tab, so use a tab with nothing else in it. It only reads the calendar."
+      },
+      "touches": {
+        "reads": "Events in the calendar you choose, and the rows in the tab you choose.",
+        "changes": "Adds and updates one row for each event in that tab. It never changes your calendar.",
+        "sends": "Nothing. It sends no email and uses no service outside your Google account.",
+        "trashes": "Deletes rows in that tab when their event is gone from the calendar. It deletes no events and no files."
       },
       "successCheck": "Run `syncAllCalendarsToSheetsGAS`. The tab has a header row and one row for each event that has already started."
     }

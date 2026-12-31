@@ -31,6 +31,7 @@
         "install",
         "stop",
         "risk",
+        "touches",
         "successCheck"
       ],
       "additionalProperties": false,
@@ -52,7 +53,11 @@
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[\\w-]+\\.gs$" }
+          "items": {
+            "type": "string",
+            "pattern": "^[\\w-]+\\.gs$",
+            "not": { "const": "safety-settings.gs" }
+          }
         },
         "manifest": {
           "description": "The Apps Script manifest: the tool's own appsscript.json, or the contents the setup page writes. The page adds the time zone.",
@@ -98,6 +103,7 @@
           }
         },
         "install": {
+          "description": "The setup page shows the instructions after a link to the project.",
           "type": "object",
           "required": ["function", "instructions"],
           "additionalProperties": false,
@@ -111,6 +117,7 @@
           }
         },
         "stop": {
+          "description": "The setup page shows the instructions after a link to the project.",
           "type": "object",
           "required": ["function", "instructions"],
           "additionalProperties": false,
@@ -135,6 +142,36 @@
               "enum": ["low", "medium", "high"]
             },
             "reason": { "$ref": "#/definitions/text" }
+          }
+        },
+        "touches": {
+          "description": "What the setup page says before deploying. Cover every function a trigger calls.",
+          "type": "object",
+          "required": ["reads", "changes", "sends", "trashes"],
+          "additionalProperties": false,
+          "properties": {
+            "reads": { "$ref": "#/definitions/text" },
+            "changes": { "$ref": "#/definitions/text" },
+            "sends": { "$ref": "#/definitions/text" },
+            "trashes": { "$ref": "#/definitions/text" }
+          }
+        },
+        "safety": {
+          "description": "Only for a tool that follows ADR 0002. A new install then starts in dry run.",
+          "type": "object",
+          "required": ["files"],
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "description": "Files in src/safety/optional/<id>/ that only new installs get. An appsscript.json there is used instead of the tool's manifest.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^([\\w-]+\\.gs|appsscript\\.json)$"
+              }
+            }
           }
         },
         "successCheck": {

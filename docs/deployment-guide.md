@@ -17,13 +17,18 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 1. Open the page (`/deploy/`) in browser
 2. Turn on the Google Apps Script API at [script.google.com/home/usersettings](https://script.google.com/home/usersettings) (off by default)
 3. Sign in with Google (OAuth via Google Identity Services)
-4. Select script(s) to deploy
+4. Read each script's risk level and what it reads, changes, sends and deletes, then select script(s) to deploy
 5. Click Deploy — creates a GAS project in the browser's time zone with source files from GitHub
 6. Configure — interactive UI to select Gmail labels, calendars, Drive resources
 7. Configuration is written directly to `config.gs` in the user's GAS project
-8. User runs `setup()` once in the GAS editor to create the hourly trigger
+8. For a tool that needs a Gemini key, the page lists the steps for adding it in the GAS editor. The page never handles the key
+9. User runs the tool's install function (`install.function` in `tools.json`) once in the GAS editor. For tools without their own, the page writes `setup()`, which creates an hourly trigger
 
-**Deploying again:** Re-deploy and Update replace only `code.gs` and `setup.gs`. The project's `config.gs`, manifest (including its time zone) and any files the user added are kept. If the existing project cannot be read, Re-deploy stops without uploading anything.
+**Deploying again:** Re-deploy and Update replace the tool's code files, and add any that are missing. The manifest (including its time zone) and any files the user added are kept. `config.gs` is kept when `tools.json` lists a setting with `"store": "config"`; otherwise it is code and is replaced. If the existing project cannot be read, Re-deploy stops without uploading anything.
+
+**Tools with safety settings:** When a tool has a `safety` entry in `tools.json`, a new project also gets those files from `src/safety/optional/<tool>/` and a generated `safety-settings.gs`, so it starts in dry run ([ADR 0002](adr/0002-adoption-safety-contract.md), decision 4). An existing project never gains them. Its `safety-sheet.gs` is refreshed if it has one, and its settings are not changed.
+
+**Uninstall:** The steps come from `stop` in `tools.json`. The page cannot see or remove triggers, so it never says that a tool has stopped.
 
 **Time zone:** Scripts run in the project's time zone. If the browser does not report a usable zone, new projects use `Etc/UTC`. To change the zone of an existing project, use Project Settings in the GAS editor.
 

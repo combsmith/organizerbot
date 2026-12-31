@@ -6,7 +6,10 @@ const path = require('path')
 const Ajv = require('ajv')
 const manifest = require('../../tools.json')
 const schema = require('../../tools.schema.json')
-const { buildManifest, configToFormValues } = require('../../src/deploy/index')
+const {
+  configToFormValues,
+  toolCatalogFromManifest,
+} = require('../../src/deploy/index')
 const {
   renderSettingsTable,
   replaceSettingsTable,
@@ -42,6 +45,24 @@ function findMismatches(tool) {
   }
   const sources = tool.files.map(readSource).join('\n')
   if (tool.manifest.file) readSource(tool.manifest.file)
+  if (tool.safety) {
+    if (!tool.files.includes('safety.gs')) problems.push('no safety.gs listed')
+    for (const file of tool.safety.files) {
+      const parts = ['src', 'safety', 'optional', tool.id, file]
+      if (!fs.existsSync(path.join(REPO_ROOT, ...parts))) {
+        problems.push(`missing safety file ${file}`)
+      }
+    }
+  }
+  if (!tool.install.instructions.includes(`\`${tool.install.function}\``)) {
+    problems.push('install instructions do not name the function')
+  }
+  if (
+    tool.stop.function &&
+    !tool.stop.instructions.includes(`\`${tool.stop.function}\``)
+  ) {
+    problems.push('stop instructions do not name the function')
+  }
 
   const expectFunction = (name, source) => {
     if (!new RegExp(`^function ${name}\\s*\\(`, 'm').test(source)) {
@@ -83,6 +104,7 @@ describe('tools.json format', () => {
       manifest: { file: 'appsscript.json' },
       install: { function: 'setupTriggers', instructions: 'Run it.' },
       stop: { function: 'stopAllTriggers', instructions: 'Run it.' },
+      safety: { files: ['safety-sheet.gs', 'appsscript.json'] },
       settings: [
         {
           key: 'GEMINI_API_KEY',
@@ -102,6 +124,7 @@ describe('tools.json format', () => {
     }
     validate({ tools: [tool] })
     expect(validate.errors).toBeNull()
+    expect(toolCatalogFromManifest({ tools: [tool] })).toHaveLength(1)
   })
 
   test.each([
@@ -109,6 +132,13 @@ describe('tools.json format', () => {
     ['an unknown field', (t) => (t.extra = true)],
     ['no files', (t) => (t.files = [])],
     ['a path outside the tool folder', (t) => (t.files = ['../code.gs'])],
+    [
+      'a shipped starting settings file',
+      (t) => t.files.push('safety-settings.gs'),
+    ],
+    ['an incomplete summary', (t) => delete t.touches.sends],
+    ['a safety entry without files', (t) => (t.safety = { files: [] })],
+    ['an unsafe safety file', (t) => (t.safety = { files: ['../a.gs'] })],
     ['an unknown risk level', (t) => (t.risk.level = 'none')],
     ['an unknown importance', (t) => (t.settings[0].importance = 'maybe')],
     ['a setting without a default', (t) => delete t.settings[0].default],
@@ -136,11 +166,16 @@ describe('tools.json against the code', () => {
     tool.run.function = 'noRun'
     tool.install = { function: 'noInstall', instructions: 'x' }
     tool.stop.function = 'noStop'
+    tool.safety = { files: ['safety-sheet.gs'] }
     tool.version = '0.0.0'
     tool.settings[0].key = 'noSetting'
     expect(findMismatches(tool)).toEqual([
       'missing file nope.gs',
       'missing file appsscript.json',
+      'no safety.gs listed',
+      'missing safety file safety-sheet.gs',
+      'install instructions do not name the function',
+      'stop instructions do not name the function',
       'missing function noRun',
       'missing function noInstall',
       'missing function noStop',
@@ -152,9 +187,12 @@ describe('tools.json against the code', () => {
   test.each(manifest.tools.map((tool) => [tool.id, tool]))(
     '%s has the Apps Script manifest the page writes',
     (_, tool) => {
-      expect({ timeZone: 'Etc/UTC', ...tool.manifest }).toEqual(
-        JSON.parse(buildManifest('Etc/UTC'))
-      )
+      expect(tool.manifest).toEqual({
+        dependencies: {},
+        exceptionLogging: 'STACKDRIVER',
+        runtimeVersion: 'V8',
+        executionApi: { access: 'MYSELF' },
+      })
     }
   )
 
