@@ -613,13 +613,11 @@
       //                      drive.readonly, which needs a security assessment)
       //   gmail.labels     — list Gmail labels for config dropdowns
       //   calendar.readonly — list calendars for config dropdowns
-      //   email            — unused since #795 (it pre-filled a removed tool)
       const OAUTH_SCOPE =
         'https://www.googleapis.com/auth/script.projects ' +
         'https://www.googleapis.com/auth/drive.file ' +
         'https://www.googleapis.com/auth/gmail.labels ' +
-        'https://www.googleapis.com/auth/calendar.readonly ' +
-        'email'
+        'https://www.googleapis.com/auth/calendar.readonly'
 
       // Script catalog — mirrors src/deploy/index.js getScriptCatalog().
       // version must match the // @version tag in each script's code.gs.

@@ -87,7 +87,7 @@ If you fork this repository and want the browser deployment to work:
    - Type: Web application
    - Add authorized JavaScript origins (GitHub Pages URL or localhost)
    - Copy Client ID into `deploy/index.html` (`OAUTH_CLIENT_ID` constant)
-   - Ensure scopes match: `script.projects`, `drive.file`, `gmail.labels`, `calendar.readonly`, `email`
+   - Ensure scopes match: `script.projects`, `drive.file`, `gmail.labels`, `calendar.readonly`
 
 ## CI/CD Pipeline
 
