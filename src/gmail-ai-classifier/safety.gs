@@ -451,12 +451,16 @@ function safetySenderAddress(from) {
   const inBrackets = [...text.matchAll(/<([^<>@\s]+@[^<>@\s]+)>/g)]
   if (inBrackets.length > 0) {
     // Punctuation before the closing bracket is not part of the host.
-    return inBrackets[inBrackets.length - 1][1].replace(/[^a-z0-9]+$/, '')
+    let addr = inBrackets[inBrackets.length - 1][1]
+    while (addr.length > 0 && !/[a-z0-9]$/.test(addr)) {
+      addr = addr.slice(0, -1)
+    }
+    return addr
   }
   for (const part of text.split(/[\s<>,"]+/)) {
     // A leading apostrophe is a wrapper only when the part is also closed by
     // one; otherwise it belongs to the local part ('alerts@example.com).
-    const token = /^'+.*'+$/.test(part) ? part.replace(/^'+/, '') : part
+    const token = /^'+[^']*'+$/.test(part) ? part.replace(/^'+/, '') : part
     for (
       let at = token.lastIndexOf('@');
       at > 0;
