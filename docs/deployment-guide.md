@@ -10,11 +10,11 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 
 ### Method 1: Browser-Based Deployment (Recommended)
 
-**Tool:** `deploy/index.html` — static SPA served from GitHub Pages or locally.
+**Tool:** `deploy/index.html` — static SPA served from GitHub Pages or a local web server. Serve the repository root: the page reads `tools.json` from the folder above `deploy/`, so opening the file directly does not work.
 
 **Flow:**
 
-1. Open `deploy/index.html` in browser
+1. Open the page (`/deploy/`) in browser
 2. Turn on the Google Apps Script API at [script.google.com/home/usersettings](https://script.google.com/home/usersettings) (off by default)
 3. Sign in with Google (OAuth via Google Identity Services)
 4. Select script(s) to deploy

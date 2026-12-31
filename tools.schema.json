@@ -1,0 +1,168 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OrganizerBot tool manifest",
+  "description": "Describes each tool once. The setup page, src/deploy/index.js and the README settings tables read it.",
+  "type": "object",
+  "required": ["tools"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/tool" }
+    }
+  },
+  "definitions": {
+    "text": { "type": "string", "pattern": "^\\S(.*\\S)?$" },
+    "functionName": { "type": "string", "pattern": "^[a-zA-Z_]\\w*$" },
+    "tool": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "description",
+        "files",
+        "manifest",
+        "scopes",
+        "settings",
+        "run",
+        "install",
+        "stop",
+        "risk",
+        "successCheck"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Name of the tool's folder in src/.",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "name": { "$ref": "#/definitions/text" },
+        "version": {
+          "description": "Same as the @version tag in the tool's code.gs. The setup page uses it to show \"Update available\".",
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "description": { "$ref": "#/definitions/text" },
+        "files": {
+          "description": "Source files, relative to the tool's folder.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[\\w-]+\\.gs$" }
+        },
+        "manifest": {
+          "description": "The Apps Script manifest: the tool's own appsscript.json, or the contents the setup page writes. The page adds the time zone.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["file"],
+              "additionalProperties": false,
+              "properties": { "file": { "const": "appsscript.json" } }
+            },
+            {
+              "type": "object",
+              "required": ["runtimeVersion"],
+              "not": {
+                "anyOf": [
+                  { "required": ["file"] },
+                  { "required": ["timeZone"] }
+                ]
+              },
+              "properties": { "runtimeVersion": { "const": "V8" } }
+            }
+          ]
+        },
+        "scopes": {
+          "description": "OAuth scopes the running tool needs. These are not the scopes the setup page asks for.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^https://\\S+$" }
+        },
+        "settings": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/setting" }
+        },
+        "run": {
+          "description": "The function the trigger calls.",
+          "type": "object",
+          "required": ["function", "schedule"],
+          "additionalProperties": false,
+          "properties": {
+            "function": { "$ref": "#/definitions/functionName" },
+            "schedule": { "$ref": "#/definitions/text" }
+          }
+        },
+        "install": {
+          "type": "object",
+          "required": ["function", "instructions"],
+          "additionalProperties": false,
+          "properties": {
+            "function": { "$ref": "#/definitions/functionName" },
+            "generated": {
+              "description": "True when the setup page writes the function (in setup.gs) and it is in none of the tool's files.",
+              "type": "boolean"
+            },
+            "instructions": { "$ref": "#/definitions/text" }
+          }
+        },
+        "stop": {
+          "type": "object",
+          "required": ["function", "instructions"],
+          "additionalProperties": false,
+          "properties": {
+            "function": {
+              "description": "Null when the tool has no stop function; the instructions then say how to stop it by hand.",
+              "oneOf": [
+                { "$ref": "#/definitions/functionName" },
+                { "type": "null" }
+              ]
+            },
+            "instructions": { "$ref": "#/definitions/text" }
+          }
+        },
+        "risk": {
+          "type": "object",
+          "required": ["level", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "level": {
+              "description": "low: only adds new items. medium: changes or removes items inside what the user chose. high: can archive, move or trash existing mail or files.",
+              "enum": ["low", "medium", "high"]
+            },
+            "reason": { "$ref": "#/definitions/text" }
+          }
+        },
+        "successCheck": {
+          "description": "How the user can tell the tool worked.",
+          "$ref": "#/definitions/text"
+        }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "required": ["key", "store", "importance", "default", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-zA-Z_]\\w*$" },
+        "store": {
+          "description": "config: a key in config.gs. scriptProperty: a Script Property.",
+          "enum": ["config", "scriptProperty"]
+        },
+        "importance": { "enum": ["required", "recommended", "optional"] },
+        "default": {
+          "description": "The value the tool uses when the setting is missing, or null when there is none.",
+          "type": ["string", "number", "boolean", "array", "null"],
+          "items": { "type": ["string", "number", "boolean"] }
+        },
+        "description": { "$ref": "#/definitions/text" }
+      },
+      "if": { "properties": { "importance": { "const": "required" } } },
+      "then": { "properties": { "default": { "type": "null" } } }
+    }
+  }
+}

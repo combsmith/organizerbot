@@ -12,9 +12,9 @@
 const { test, expect } = require('@playwright/test')
 const fs = require('fs')
 const path = require('path')
+const { PAGE_URL, servePage } = require('./serve-page')
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..')
-const PAGE_URL = `file://${path.join(REPO_ROOT, 'deploy', 'index.html')}`
 const BROWSER_ZONE = 'Europe/Berlin'
 const PROJECT_ZONE = 'Asia/Tokyo'
 
@@ -100,6 +100,7 @@ async function openPage(
     })
 
   await page.route(/^https?:/, (route) => route.abort())
+  await servePage(page)
   await page.route('https://www.googleapis.com/**', (route) => {
     const url = route.request().url()
     if (url.includes('calendarList')) {
@@ -237,6 +238,7 @@ test.describe('Step 1', () => {
   test('says the Apps Script API must be on before anything fails', async ({
     page,
   }) => {
+    await servePage(page)
     await page.goto(PAGE_URL)
     const step1 = page.locator('.card').first()
     await expect(step1).toContainText('Apps Script API')

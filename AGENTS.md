@@ -14,6 +14,7 @@ This file follows the AGENTS.md conventions (see https://agents.md/) and provide
 - `src/<script-name>/config.gs` — configuration values for the script
 - `src/<script-name>/src/index.js` — Node.js-testable logic extracted from `code.gs`
 - `src/<script-name>/tests/` — Jest unit tests
+- `tools.json` — describes each tool on the setup page (format: `tools.schema.json`); after changing a setting run `node scripts/update-settings-tables.js`
 - `src/gas-utils.js` — shared utility functions (e.g. `getCleanBody`)
 - `test-utils/` — shared Jest helpers and mocks
 - `scripts/` — CI helper scripts (e.g. coverage threshold checks)

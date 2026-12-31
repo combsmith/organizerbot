@@ -47,8 +47,11 @@ No `.env` file is required for development. All configuration is in `config.gs` 
 4. Create `src/index.js` — Extract testable logic, accept GAS services as parameters
 5. Create `tests/` — Jest tests importing from `src/index.js`
 6. Create `README.md` — Script documentation
-7. Add script to catalog in `src/deploy/index.js` (`getScriptCatalog()`)
-8. Add configuration form to `deploy/index.html`
+7. Describe the script in `tools.json` (format: `tools.schema.json`). The setup page and `src/deploy/index.js` read it
+8. Put the `settings-table` markers in its `README.md` (see an existing one) and run `node scripts/update-settings-tables.js`. Run it again whenever a setting changes
+9. Add configuration form to `deploy/index.html`
+
+When you change the `@version` tag in a `code.gs`, change `version` in `tools.json` too. Jest fails when `tools.json`, the code and the README tables differ.
 
 ### Modifying Existing Scripts
 

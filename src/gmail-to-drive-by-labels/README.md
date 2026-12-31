@@ -205,6 +205,18 @@ You will need to extract IDs from your browser URL bar:
 
 ## Configuration (`Config.gs`)
 
+<!-- settings-table:start (generated from tools.json by scripts/update-settings-tables.js) -->
+
+| Setting          | Needed   | Default | Set in      | What it does                                                                                                                                                         |
+| ---------------- | -------- | ------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `triggerLabel`   | Required | None    | `config.gs` | Gmail label that marks threads to save. It is removed once a thread is saved, so use a dedicated label. For nested labels use the full path, such as `Parent/Child`. |
+| `processedLabel` | Required | None    | `config.gs` | Gmail label added once a thread is saved. It is created if it does not exist.                                                                                        |
+| `docId`          | Required | None    | `config.gs` | ID of the Google Doc that receives the email text.                                                                                                                   |
+| `folderId`       | Required | None    | `config.gs` | ID of the Drive folder that receives the attachments.                                                                                                                |
+| `batchSize`      | Optional | `250`   | `config.gs` | Most threads to save per run. Lower it if runs time out.                                                                                                             |
+
+<!-- settings-table:end -->
+
 Open `Config.gs` and update the `PROCESS_CONFIG` array.
 
 ```javascript

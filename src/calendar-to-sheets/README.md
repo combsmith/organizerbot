@@ -70,6 +70,16 @@ Earlier versions also kept only one row per recurring event. Scheduled syncs add
 
 ## Configuration
 
+<!-- settings-table:start (generated from tools.json by scripts/update-settings-tables.js) -->
+
+| Setting         | Needed      | Default  | Set in      | What it does                                                              |
+| --------------- | ----------- | -------- | ----------- | ------------------------------------------------------------------------- |
+| `spreadsheetId` | Required    | None     | `config.gs` | ID of the Google Sheet that receives the events.                          |
+| `calendarId`    | Recommended | None     | `config.gs` | ID of the calendar to sync. When it is empty, your main calendar is used. |
+| `sheetName`     | Optional    | `Sheet1` | `config.gs` | Name of the tab to write to. It is created if it does not exist.          |
+
+<!-- settings-table:end -->
+
 ### Option A — Web-based configuration (recommended)
 
 If you deployed the script via the browser-based deployment page (`deploy/index.html`), a **Step 4: Configure** panel appears automatically after deployment. Use the calendar dropdown to select your Google Calendar and the Drive Picker to choose the destination spreadsheet, then click **Save Configuration**. This writes `config.gs` directly to your Apps Script project — no manual editing required.
@@ -88,7 +98,7 @@ var SYNC_CONFIGS = [
     // The Google Spreadsheet ID (found in the Sheet URL between /d/ and /edit)
     spreadsheetId: 'YOUR_SPREADSHEET_ID',
 
-    // The name of the sheet tab to write events into (must already exist)
+    // The name of the sheet tab to write events into (created if it does not exist)
     sheetName: 'Sheet1',
   },
   // Add more entries to sync additional calendars to different sheets:
