@@ -14,9 +14,9 @@
 const { test, expect } = require('@playwright/test')
 const fs = require('fs')
 const path = require('path')
+const { PAGE_URL, servePage } = require('./serve-page')
 
 const PAGE_PATH = path.resolve(__dirname, '..', 'index.html')
-const PAGE_URL = `file://${PAGE_PATH}`
 
 // ── GIS OAuth mock ────────────────────────────────────────────────────────────
 
@@ -188,7 +188,10 @@ test.describe('deploy index.html', () => {
     // Inject the synchronous GIS mock before page scripts run
     await page.addInitScript(injectGisMock)
 
+    await servePage(page)
     await page.goto(PAGE_URL)
+    // Sign-in turns on once tools.json is loaded
+    await expect(page.locator('#btn-signin')).toBeEnabled()
   })
 
   // ── Page structure ──────────────────────────────────────────────────────────
@@ -519,6 +522,27 @@ test.describe('deploy index.html', () => {
       () => window.__includeGrantedScopesUsed
     )
     expect(includeGranted).toBe(false)
+  })
+
+  test('does not request email or profile scopes', async ({ page }) => {
+    await signIn(page)
+    const scope = await page.evaluate(() => window.__scopeUsed)
+    expect(typeof scope).toBe('string')
+    const scopes = scope.split(/\s+/)
+    expect([...scopes].sort()).toEqual([
+      'https://www.googleapis.com/auth/calendar.readonly',
+      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/gmail.labels',
+      'https://www.googleapis.com/auth/script.projects',
+    ])
+    for (const identityScope of [
+      'email',
+      'openid',
+      'profile',
+      'https://www.googleapis.com/auth/userinfo.email',
+    ]) {
+      expect(scopes).not.toContain(identityScope)
+    }
   })
 
   test('detects a deployment stored in localStorage when Drive returns none', async ({
@@ -3081,6 +3105,7 @@ test.describe('deploy index.html', () => {
         'https://www.googletagmanager.com',
       ],
       'connect-src': [
+        "'self'",
         'https://*.google-analytics.com',
         'https://accounts.google.com/gsi/',
         'https://gmail.googleapis.com',

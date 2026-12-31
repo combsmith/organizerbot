@@ -647,7 +647,7 @@ describe('deploy/index.html', () => {
   test('mirrors the project file and config helpers', () => {
     const extract = (text) => {
       const block =
-        /\/\/ ── Project files and saved config ─[\s\S]*?\/\/ ── End of project files and saved config ─/.exec(
+        /\/\/ ── Tool manifest, project files and saved config ─[\s\S]*?\/\/ ── End of tool manifest, project files and saved config ─/.exec(
           text
         )
       expect(block).not.toBeNull()
@@ -666,26 +666,11 @@ describe('deploy/index.html', () => {
     expect(extract(page)).toBe(extract(readRepoFile('src/deploy/index.js')))
   })
 
-  test('Calendar to Briefing Doc is in neither catalog (#795)', () => {
-    const literal = /const SCRIPT_CATALOG = (\[[\s\S]*?\n {6}\])/.exec(page)[1]
-    const pageCatalog = new Function(`return ${literal}`)()
-    for (const catalog of [getScriptCatalog(), pageCatalog]) {
-      expect(catalog.map((s) => [s.id, s.name])).toEqual([
-        [GMAIL, 'Gmail to Drive By Labels'],
-        [SHEETS, 'Calendar to Sheets'],
-      ])
+  test('has no catalog of its own (#804)', () => {
+    expect(page).not.toContain('SCRIPT_CATALOG')
+    for (const { version, description } of getScriptCatalog()) {
+      expect(page).not.toContain(`version: '${version}'`)
+      expect(page).not.toContain(description)
     }
   })
-
-  test.each(getScriptCatalog().map((s) => s.id))(
-    'catalog version of %s matches its @version header',
-    (id) => {
-      const catalogVersion = new RegExp(
-        `id: '${id}',[\\s\\S]*?version: '([^']+)'`
-      ).exec(page)[1]
-      expect(readRepoFile('src', id, 'code.gs')).toMatch(
-        `// @version ${catalogVersion}\n`
-      )
-    }
-  )
 })

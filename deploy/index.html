@@ -11,7 +11,7 @@
       http-equiv="Content-Security-Policy"
       content="
         script-src 'unsafe-inline' https://www.googletagmanager.com https://accounts.google.com/gsi/client https://apis.google.com;
-        connect-src https://script.googleapis.com https://www.googleapis.com https://gmail.googleapis.com https://raw.githubusercontent.com https://accounts.google.com/gsi/ https://www.googletagmanager.com https://*.google-analytics.com;
+        connect-src 'self' https://script.googleapis.com https://www.googleapis.com https://gmail.googleapis.com https://raw.githubusercontent.com https://accounts.google.com/gsi/ https://www.googletagmanager.com https://*.google-analytics.com;
         frame-src https://accounts.google.com https://docs.google.com;
         object-src 'none';
         base-uri 'none';
@@ -215,6 +215,10 @@
       }
       .btn-outline:hover {
         background: #f1f3f4;
+      }
+      #btn-signin:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
       }
 
       /* ── Status / result ─────────────────────────────────────────────────── */
@@ -423,6 +427,7 @@
           class="btn btn-outline"
           id="btn-signin"
           onclick="handleSignIn()"
+          disabled
         >
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
             <path
@@ -613,36 +618,19 @@
       //                      drive.readonly, which needs a security assessment)
       //   gmail.labels     — list Gmail labels for config dropdowns
       //   calendar.readonly — list calendars for config dropdowns
-      //   email            — unused since #795 (it pre-filled a removed tool)
       const OAUTH_SCOPE =
         'https://www.googleapis.com/auth/script.projects ' +
         'https://www.googleapis.com/auth/drive.file ' +
         'https://www.googleapis.com/auth/gmail.labels ' +
-        'https://www.googleapis.com/auth/calendar.readonly ' +
-        'email'
+        'https://www.googleapis.com/auth/calendar.readonly'
 
-      // Script catalog — mirrors src/deploy/index.js getScriptCatalog().
-      // version must match the // @version tag in each script's code.gs.
-      const SCRIPT_CATALOG = [
-        {
-          id: 'gmail-to-drive-by-labels',
-          name: 'Gmail to Drive By Labels',
-          version: '1.0.4',
-          description:
-            'Archives emails from specific Gmail labels into a Google Doc ' +
-            '(text) and a Google Drive Folder (attachments).',
-          triggerFn: 'storeEmailsAndAttachments',
-        },
-        {
-          id: 'calendar-to-sheets',
-          name: 'Calendar to Sheets',
-          version: '1.0.1',
-          description:
-            'Syncs Google Calendar events into a Google Sheet, keeping rows ' +
-            'up to date on changes and deletions.',
-          triggerFn: 'syncAllCalendarsToSheetsGAS',
-        },
-      ]
+      // Describes every tool on this page. GitHub Pages publishes the repo root,
+      // so the file is next to the deploy/ folder.
+      const TOOLS_URL = '../tools.json'
+      const TOOLS_TIMEOUT_MS = 30000
+
+      // The tools in tools.json, filled by loadScriptCatalog().
+      let scriptCatalog = []
 
       // Tools this page no longer offers (#795). Copies deployed earlier still
       // exist, so their code must be recognised and never overwritten.
@@ -658,10 +646,45 @@
       const GITHUB_RAW_BASE =
         'https://raw.githubusercontent.com/combsmith/organizerbot/main/src'
 
-      // ── Project files and saved config ────────────────────────────────────────────
+      // ── Tool manifest, project files and saved config ────────────────────────────
       // Everything from here to the matching end marker is duplicated between
       // src/deploy/index.js (tested) and deploy/index.html (a static page that cannot
       // import modules). A Jest test fails if the two copies differ.
+
+      /**
+       * Turns tools.json into the list of tools the page works with. Refuses the
+       * whole file when an entry is unusable, so the page never shows half a list.
+       *
+       * @param {*} manifest - Parsed tools.json.
+       * @returns {Array<{id: string, name: string, version: string, description: string, files: string[], scopes: string[], triggerFn: string}>}
+       * @throws {Error} When the manifest cannot be used.
+       */
+      function toolCatalogFromManifest(manifest) {
+        const tools = manifest?.tools
+        const isText = (value) => typeof value === 'string' && value !== ''
+        const isUsable = (tool) =>
+          [tool?.id, tool?.name, tool?.version, tool?.description].every(
+            isText
+          ) &&
+          /^[a-z0-9-]+$/.test(tool.id) &&
+          /^[a-zA-Z_]\w*$/.test(tool.run?.function ?? '') &&
+          Array.isArray(tool?.files) &&
+          tool?.files?.length > 0 &&
+          Array.isArray(tool?.scopes) &&
+          tool?.scopes?.length > 0
+        if (!Array.isArray(tools) || !tools.length || !tools.every(isUsable)) {
+          throw new Error('tools.json is not a usable tool manifest')
+        }
+        return tools.map((tool) => ({
+          id: tool.id,
+          name: tool.name,
+          version: tool.version,
+          description: tool.description,
+          files: tool.files,
+          scopes: tool.scopes,
+          triggerFn: tool.run.function,
+        }))
+      }
 
       // Used when the browser does not report a usable IANA time zone.
       const FALLBACK_TIME_ZONE = 'Etc/UTC'
@@ -1197,7 +1220,7 @@
         const existing = source.trimEnd()
         return (existing ? existing + '\n\n' : '') + declare(literal)
       }
-      // ── End of project files and saved config ─────────────────────────────────────
+      // ── End of tool manifest, project files and saved config ─────────────────────
 
       // Time zone given to new projects. Existing projects keep their own.
       const BROWSER_TIME_ZONE = resolveTimeZone(
@@ -2203,7 +2226,7 @@
           })
 
           // Also update setup.gs with current trigger function
-          const catalogEntry = SCRIPT_CATALOG.find((s) => s.id === catalogId)
+          const catalogEntry = scriptCatalog.find((s) => s.id === catalogId)
           if (catalogEntry) {
             const setupIdx = updatedFiles.findIndex((f) => f.name === 'setup')
             const setupSource = buildSetupSource(catalogEntry.triggerFn)
@@ -2392,14 +2415,15 @@
         const uncheckSet = new Set(uncheckIds)
 
         if (!container.querySelector('input[name="script"]')) {
-          container.innerHTML = SCRIPT_CATALOG.map((s) => {
-            const deployed = deployedScripts.has(s.id)
-            const vInfo = scriptVersions.get(s.id)
-            const badge = buildDeployBadgeHtml(
-              deployed,
-              Boolean(vInfo && vInfo.needsUpdate)
-            )
-            return `
+          container.innerHTML = scriptCatalog
+            .map((s) => {
+              const deployed = deployedScripts.has(s.id)
+              const vInfo = scriptVersions.get(s.id)
+              const badge = buildDeployBadgeHtml(
+                deployed,
+                Boolean(vInfo && vInfo.needsUpdate)
+              )
+              return `
     <label class="script-option" for="script-${s.id}">
       <input type="checkbox" name="script" id="script-${s.id}" value="${s.id}"
              onchange="setDeployEnabled()" />
@@ -2409,10 +2433,11 @@
       </span>
     </label>
   `
-          }).join('')
+            })
+            .join('')
         }
 
-        for (const s of SCRIPT_CATALOG) {
+        for (const s of scriptCatalog) {
           const checkbox = document.getElementById('script-' + s.id)
           if (!checkbox) continue
           if (resetSelection || uncheckSet.has(s.id)) {
@@ -2507,7 +2532,7 @@
           // per catalogId and preferring primary OrganizerBot titles.
           const matchedByCatalog = new Map()
           for (const file of files) {
-            for (const s of SCRIPT_CATALOG) {
+            for (const s of scriptCatalog) {
               const isPrimary = file.name === getProjectTitle(s.name)
               const isLegacy = file.name === getLegacyProjectTitle(s.name)
               if (isPrimary || isLegacy) {
@@ -2588,7 +2613,7 @@
         if (removedOwner) return removedOwner
         if (source.includes(catalogEntry.triggerFn)) return null
         return (
-          SCRIPT_CATALOG.find(
+          scriptCatalog.find(
             (other) =>
               other.id !== catalogEntry.id && source.includes(other.triggerFn)
           ) || null
@@ -2615,8 +2640,9 @@
           ...found.map((p) => p.catalogId),
           ...deployedScripts.keys(),
         ])
-        const checks = SCRIPT_CATALOG.filter((s) => !seen.has(s.id)).map(
-          async (s) => {
+        const checks = scriptCatalog
+          .filter((s) => !seen.has(s.id))
+          .map(async (s) => {
             const primaryTitle = getProjectTitle(s.name)
             const primaryIdAtStart = getExactStoredScriptId(s.id, primaryTitle)
             const candidates = getStoredScriptCandidates(s.id, primaryTitle)
@@ -2673,14 +2699,13 @@
               }
             }
             return null
-          }
-        )
+          })
         const results = (await Promise.all(checks)).filter(Boolean)
         // Another lookup may have been pending while a project was deleted and
         // redeployed; drop descriptors whose stored ID is no longer current.
         const current = results.filter((p) => {
           if (gen !== authGeneration) return false
-          const entry = SCRIPT_CATALOG.find((s) => s.id === p.catalogId)
+          const entry = scriptCatalog.find((s) => s.id === p.catalogId)
           if (!entry) return false
           const primaryTitle = getProjectTitle(entry.name)
           return (
@@ -2718,7 +2743,7 @@
           const deployedVersion = parseDeployedVersion(
             codeFile ? codeFile.source : ''
           )
-          const catalogEntry = SCRIPT_CATALOG.find((s) => s.id === catalogId)
+          const catalogEntry = scriptCatalog.find((s) => s.id === catalogId)
           const latestVersion = catalogEntry ? catalogEntry.version : null
           const needsUpdate =
             deployedVersion !== latestVersion && latestVersion != null
@@ -2761,7 +2786,7 @@
       function populateRecoverCatalog() {
         const select = document.getElementById('recover-catalog-id')
         if (!select || select.options.length > 0) return
-        for (const s of SCRIPT_CATALOG) {
+        for (const s of scriptCatalog) {
           const opt = document.createElement('option')
           opt.value = s.id
           opt.textContent = s.name
@@ -2829,7 +2854,7 @@
           )
           candidateId = pathMatch ? pathMatch[1] : ''
         }
-        const entry = SCRIPT_CATALOG.find((s) => s.id === catalogId)
+        const entry = scriptCatalog.find((s) => s.id === catalogId)
         if (!entry) {
           showStatus('error', '❌ Please choose a script type.')
           return
@@ -2980,7 +3005,7 @@
             userGmailLabels = []
             deployedScripts.clear()
             scriptVersions.clear()
-            for (const s of SCRIPT_CATALOG) {
+            for (const s of scriptCatalog) {
               versionEpoch.set(s.id, (versionEpoch.get(s.id) || 0) + 1)
             }
             renderedConfigCards.clear()
@@ -3056,7 +3081,7 @@
        * existingFiles }, where existingFiles is null for a new project.
        */
       async function resolveProjectId(catalogId, projectTitle, progress) {
-        const catalogEntry = SCRIPT_CATALOG.find((s) => s.id === catalogId)
+        const catalogEntry = scriptCatalog.find((s) => s.id === catalogId)
         const tried = new Set()
         const shownId = deployedScripts.get(catalogId)?.scriptId || null
         if (shownId) {
@@ -3132,7 +3157,7 @@
        * the catalog id is unknown (an error status is shown in that case).
        */
       async function deployOneScript(catalogId, index, total) {
-        const script = SCRIPT_CATALOG.find((s) => s.id === catalogId)
+        const script = scriptCatalog.find((s) => s.id === catalogId)
         if (!script) {
           showStatus(
             'error',
@@ -3189,7 +3214,7 @@
         // lookup and mark the script as current so stale "Update available"
         // state is not shown or restored.
         versionEpoch.set(catalogId, (versionEpoch.get(catalogId) || 0) + 1)
-        const uploadedEntry = SCRIPT_CATALOG.find((c) => c.id === catalogId)
+        const uploadedEntry = scriptCatalog.find((c) => c.id === catalogId)
         const uploadedVersion = uploadedEntry ? uploadedEntry.version : null
         scriptVersions.set(catalogId, {
           deployedVersion: uploadedVersion,
@@ -3417,8 +3442,33 @@
 
       // ── Init ──────────────────────────────────────────────────────────────────────
 
-      populateRecoverCatalog()
-      renderScriptList()
+      /**
+       * Loads tools.json, then turns on sign-in. Everything after sign-in needs
+       * the list of tools, so the button stays off when it cannot be loaded.
+       */
+      async function loadScriptCatalog() {
+        try {
+          const res = await fetch(TOOLS_URL, {
+            // Skip the browser cache, so versions match the code on GitHub.
+            cache: 'no-cache',
+            signal: AbortSignal.timeout(TOOLS_TIMEOUT_MS),
+          })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          scriptCatalog = toolCatalogFromManifest(await res.json())
+        } catch (err) {
+          console.error('Could not load tools.json', err)
+          showStatus(
+            'error',
+            '❌ The list of tools could not be loaded. Check your internet connection, then reload this page.'
+          )
+          return
+        }
+        populateRecoverCatalog()
+        renderScriptList()
+        document.getElementById('btn-signin').disabled = false
+      }
+
+      loadScriptCatalog()
     </script>
   </body>
 </html>

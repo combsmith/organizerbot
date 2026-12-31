@@ -370,7 +370,6 @@ screens or External Web Client Authorized JavaScript Origins. Complete these onc
    - https://www.googleapis.com/auth/drive.file
    - https://www.googleapis.com/auth/gmail.labels
    - https://www.googleapis.com/auth/calendar.readonly
-   - email
    (Note: only add drive.readonly temporarily if deploying before PR #697 merges; PR #697 removes it to avoid CASA verification.)
 
 4. Google Auth Platform -> Clients -> Create Client (Web application):

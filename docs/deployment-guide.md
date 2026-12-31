@@ -10,11 +10,11 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 
 ### Method 1: Browser-Based Deployment (Recommended)
 
-**Tool:** `deploy/index.html` — static SPA served from GitHub Pages or locally.
+**Tool:** `deploy/index.html` — static SPA served from GitHub Pages or a local web server. Serve the repository root: the page reads `tools.json` from the folder above `deploy/`, so opening the file directly does not work.
 
 **Flow:**
 
-1. Open `deploy/index.html` in browser
+1. Open the page (`/deploy/`) in browser
 2. Turn on the Google Apps Script API at [script.google.com/home/usersettings](https://script.google.com/home/usersettings) (off by default)
 3. Sign in with Google (OAuth via Google Identity Services)
 4. Select script(s) to deploy
@@ -35,7 +35,6 @@ Scripts deploy into the **user's own Google Apps Script environment**. There is 
 | `drive.file`        | Drive Picker selections and projects this app created |
 | `gmail.labels`      | Read existing Gmail labels and create new ones        |
 | `calendar.readonly` | Read calendar list for dropdowns                      |
-| `email`             | Requested by the page but not currently used          |
 
 **Features:**
 
@@ -80,14 +79,14 @@ If you fork this repository and want the browser deployment to work:
 
 2. **Configure OAuth Consent Screen:**
    - Set to External
-   - Add required scopes (`script.projects`, `drive.file` — remove `drive.readonly` if present, `gmail.labels`, `calendar.readonly`, `email`)
+   - Add required scopes (`script.projects`, `drive.file` — remove `drive.readonly` if present, `gmail.labels`, `calendar.readonly`)
    - Add test users while in Testing mode
 
 3. **Create OAuth Client ID:**
    - Type: Web application
    - Add authorized JavaScript origins (GitHub Pages URL or localhost)
    - Copy Client ID into `deploy/index.html` (`OAUTH_CLIENT_ID` constant)
-   - Ensure scopes match: `script.projects`, `drive.file`, `gmail.labels`, `calendar.readonly`, `email`
+   - Ensure scopes match: `script.projects`, `drive.file`, `gmail.labels`, `calendar.readonly`
 
 ## CI/CD Pipeline
 

@@ -59,7 +59,8 @@ organizerbot/
 │   └── setup.js                         # Jest global setup (Session, Utilities, Logger stubs)
 │
 ├── scripts/
-│   └── check-coverage.js               # CI coverage threshold validator
+│   ├── check-coverage.js               # CI coverage threshold validator
+│   └── update-settings-tables.js       # Writes the README settings tables from tools.json
 │
 ├── .github/
 │   ├── copilot-instructions.md          # Points to AGENTS.md
@@ -76,6 +77,8 @@ organizerbot/
 │   ├── pre-commit                       # lint-staged + typecheck
 │   └── commit-msg                       # commitlint (conventional commits)
 │
+├── tools.json                           # ★ Tool manifest — read by the setup page, src/deploy and the README tables
+├── tools.schema.json                    # JSON Schema for tools.json
 ├── package.json                         # ★ Root manifest — all dev dependencies
 ├── tsconfig.json                        # TypeScript config (noEmit, allowJs, ES2022)
 ├── eslint.config.js                     # ESLint flat config (typescript-eslint + prettier)

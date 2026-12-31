@@ -4,6 +4,7 @@ const fs = require('fs')
 const path = require('path')
 const {
   APPS_SCRIPT_API_BASE,
+  toolCatalogFromManifest,
   getScriptCatalog,
   getScriptById,
   buildProjectContent,
@@ -78,6 +79,64 @@ describe('getScriptCatalog', () => {
     const catalog = getScriptCatalog()
     const ids = catalog.map((e) => e.id)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// toolCatalogFromManifest
+// ---------------------------------------------------------------------------
+
+describe('toolCatalogFromManifest', () => {
+  const tool = {
+    id: 'my-tool',
+    name: 'My Tool',
+    version: '1.2.3',
+    description: 'Does things.',
+    files: ['code.gs'],
+    scopes: ['https://www.googleapis.com/auth/drive'],
+    run: { function: 'main', schedule: 'Every hour' },
+    settings: [],
+  }
+
+  test('returns what the page needs for each tool', () => {
+    expect(toolCatalogFromManifest({ tools: [tool] })).toEqual([
+      {
+        id: 'my-tool',
+        name: 'My Tool',
+        version: '1.2.3',
+        description: 'Does things.',
+        files: ['code.gs'],
+        scopes: ['https://www.googleapis.com/auth/drive'],
+        triggerFn: 'main',
+      },
+    ])
+  })
+
+  test('the catalog is tools.json', () => {
+    const manifest = require('../../../tools.json')
+    expect(getScriptCatalog()).toEqual(toolCatalogFromManifest(manifest))
+  })
+
+  test.each([
+    ['null', null],
+    ['a string', 'tools'],
+    ['no tools', {}],
+    ['an empty list', { tools: [] }],
+    ['tools that is not a list', { tools: { a: tool } }],
+    ['an empty entry', { tools: [null] }],
+    ['an unsafe id', { tools: [{ ...tool, id: '"><img>' }] }],
+    ['a missing id', { tools: [{ ...tool, id: undefined }] }],
+    ['a missing name', { tools: [{ ...tool, name: undefined }] }],
+    ['an empty version', { tools: [{ ...tool, version: '' }] }],
+    [
+      'a description that is not text',
+      { tools: [{ ...tool, description: 1 }] },
+    ],
+    ['no function to run', { tools: [{ ...tool, run: undefined }] }],
+    ['an unsafe function', { tools: [{ ...tool, run: { function: 'a()' } }] }],
+    ['one bad entry among good ones', { tools: [tool, {}] }],
+  ])('refuses %s', (_, manifest) => {
+    expect(() => toolCatalogFromManifest(manifest)).toThrow('tools.json')
   })
 })
 
