@@ -728,7 +728,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: 'function generateWeeklyBriefing() {}',
+                source: 'function syncAllCalendarsToSheetsGAS() {}',
               },
             ],
           }),
@@ -746,7 +746,10 @@ test.describe('deploy index.html', () => {
     })
     await page.evaluate(() => window.linkExistingProject())
     await expect(page.locator('.status-error')).toContainText(
-      'Calendar to Briefing Doc'
+      'looks like Calendar to Sheets'
+    )
+    await expect(page.locator('.status-error')).toContainText(
+      'Choose the matching script type'
     )
     const stored = await page.evaluate(() =>
       localStorage.getItem('gas_copilot_deployed')
@@ -3604,7 +3607,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: 'function generateWeeklyBriefing() {}',
+                source: 'function syncAllCalendarsToSheetsGAS() {}',
               },
             ],
           }),
@@ -3954,7 +3957,7 @@ test.describe('deploy index.html', () => {
               {
                 name: 'code',
                 type: 'SERVER_JS',
-                source: 'function generateWeeklyBriefing() {}',
+                source: 'function syncAllCalendarsToSheetsGAS() {}',
               },
             ],
           }),
