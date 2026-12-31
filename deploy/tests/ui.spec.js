@@ -521,6 +521,20 @@ test.describe('deploy index.html', () => {
     expect(includeGranted).toBe(false)
   })
 
+  test('does not request email or profile scopes', async ({ page }) => {
+    await signIn(page)
+    const scope = await page.evaluate(() => window.__scopeUsed)
+    const scopes = scope.split(/\s+/)
+    for (const identityScope of [
+      'email',
+      'openid',
+      'profile',
+      'https://www.googleapis.com/auth/userinfo.email',
+    ]) {
+      expect(scopes).not.toContain(identityScope)
+    }
+  })
+
   test('detects a deployment stored in localStorage when Drive returns none', async ({
     page,
   }) => {
