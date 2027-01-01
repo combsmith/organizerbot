@@ -563,6 +563,51 @@ describe('a pause that overlaps a resume', () => {
     expect(install.logText()).toMatch(/quota/)
   })
 
+  // The pause has finished and reported success, and the flag is deleted. One
+  // failing service call must not leave the tool running without its names.
+  test.each([
+    ['reading the request time', 'getProperty', 'SAFETY_PAUSE_REQUESTED_AT'],
+    ['restoring the flag', 'setProperty', 'SAFETY_PAUSED'],
+  ])('stays paused when %s fails after the flag is deleted', (_n, fn, name) => {
+    const install = pausedInstall()
+    const pause = pauseOnce(install)
+    const original = install.script[fn]
+    onFlagDelete(install, {
+      before: pause.run,
+      after: () => {
+        install.script[fn] = (key, ...rest) => {
+          if (key !== name) return original(key, ...rest)
+          install.script[fn] = original
+          throw new Error('service unavailable')
+        }
+      },
+    })
+    expect(safety.safetyResumeAll(install)).toEqual({
+      ok: false,
+      reason: 'error',
+    })
+    expect(pause.result()).toEqual({ ok: true, reason: null })
+    expectPaused(install)
+  })
+
+  test('sets the flag before it removes a trigger for the pause', () => {
+    const install = pausedInstall()
+    // The pause has only saved its request time so far.
+    onFlagDelete(install, {
+      after: () =>
+        install.script.setProperty('SAFETY_PAUSE_REQUESTED_AT', String(LATER)),
+    })
+    const flags = []
+    const original = install.scriptApp.deleteTrigger
+    install.scriptApp.deleteTrigger = (trigger) => {
+      flags.push(safety.safetyIsPaused(install))
+      original(trigger)
+    }
+    expect(safety.safetyResumeAll(install).reason).toBe('paused')
+    expect(flags).toEqual([true, true, true])
+    expectPaused(install)
+  })
+
   test('says so when a trigger cannot be removed', () => {
     const install = pausedInstall()
     const pause = pauseOnce(install)

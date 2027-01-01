@@ -848,6 +848,28 @@ function safetyYieldToPause(install, names) {
   )
 }
 
+/**
+ * Creates the triggers and deletes the flag, unless a later pause is found.
+ * Returns null, or 'paused' if it gave way. The caller holds the script lock.
+ */
+function safetyFinishResume(install, names, existing, requestedAt) {
+  const { PropertiesService, Logger } = install.services
+  try {
+    safetyRestoreTriggers(install, names, existing)
+    if (!safetyPausedSince(install, requestedAt)) {
+      PropertiesService.getScriptProperties().deleteProperty('SAFETY_PAUSED')
+    }
+  } catch (error) {
+    // A later pause must win over a resume that failed halfway too.
+    if (!safetyPausedSince(install, requestedAt)) throw error
+    Logger.log('[safety] resumeAll() failed: ' + safetyErrorText(error))
+  }
+  // Checked again, because pauseAll() takes no lock and may have run since.
+  if (!safetyPausedSince(install, requestedAt)) return null
+  safetyYieldToPause(install, [...names, ...existing])
+  return 'paused'
+}
+
 /** Restores the triggers that safetyPauseAll or safetyUninstall removed. */
 function safetyResumeAll(install) {
   const requestedAt = Date.now()
@@ -875,19 +897,12 @@ function safetyResumeAll(install) {
       if (!Array.isArray(names)) throw new Error('SAFETY_PAUSED is not a list')
       const existing = safetyOwnHandlers(install)
       try {
-        safetyRestoreTriggers(install, names, existing)
-        if (!safetyPausedSince(install, requestedAt)) {
-          script.deleteProperty('SAFETY_PAUSED')
-        }
+        failure = safetyFinishResume(install, names, existing, requestedAt)
       } catch (error) {
-        // A later pause must win over a resume that failed halfway too.
-        if (!safetyPausedSince(install, requestedAt)) throw error
-        Logger.log('[safety] resumeAll() failed: ' + safetyErrorText(error))
-      }
-      // Checked again, because pauseAll() takes no lock and may have run since.
-      if (safetyPausedSince(install, requestedAt)) {
-        failure = 'paused'
-        safetyYieldToPause(install, [...names, ...existing])
+        // The flag may be deleted already, and a later pauseAll() may be done and
+        // rely on it. Until a resume succeeds, the tool is paused.
+        safetySetPaused(install, [...new Set([...names, ...existing])])
+        throw error
       }
     })
     if (locked) return failure
