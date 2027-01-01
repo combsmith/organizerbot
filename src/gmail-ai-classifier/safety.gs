@@ -757,7 +757,17 @@ function safetyRunLifecycle(install, name, worksWhenInvalid, action) {
 
 /** Stops the tool. It does not wait for a run in progress, which sees the flag. */
 function safetyPauseAll(install) {
+  const requestedAt = Date.now()
+  const { PropertiesService } = install.services
   return safetyRunLifecycle(install, 'pauseAll', true, () => {
+    // Saved before the flag is read: a resumeAll() in progress may delete the
+    // flag straight after, and then looks for this time.
+    // Never replaces a newer request with this older one.
+    const script = PropertiesService.getScriptProperties()
+    const current = Number(script.getProperty('SAFETY_PAUSE_REQUESTED_AT'))
+    if (!(current >= requestedAt)) {
+      script.setProperty('SAFETY_PAUSE_REQUESTED_AT', String(requestedAt))
+    }
     safetySetPaused(install, safetyOwnHandlers(install))
     if (!safetyRemoveTriggers(install)) return 'triggers-left'
     install.services.Logger.log(
@@ -795,12 +805,9 @@ function safetySavedSchedules(install) {
 }
 
 /** Creates the triggers a pause saved. The caller holds the script lock. */
-function safetyRestoreTriggers(install, savedNames) {
+function safetyRestoreTriggers(install, names, existing) {
   const { ScriptApp, Logger } = install.services
-  const names = JSON.parse(savedNames)
-  if (!Array.isArray(names)) throw new Error('SAFETY_PAUSED is not a list')
   const schedules = safetySavedSchedules(install)
-  const existing = safetyOwnHandlers(install)
   for (const handler of new Set(names)) {
     if (!safetyHas(install.tool.triggers, handler)) continue
     if (existing.includes(handler)) {
@@ -813,6 +820,54 @@ function safetyRestoreTriggers(install, savedNames) {
       '[safety] Restored ' + handler + ' with ' + JSON.stringify(schedule)
     )
   }
+}
+
+/** Whether a pauseAll() was requested later than `requestedAt`. */
+function safetyPausedSince(install, requestedAt) {
+  const script = install.services.PropertiesService.getScriptProperties()
+  return Number(script.getProperty('SAFETY_PAUSE_REQUESTED_AT')) > requestedAt
+}
+
+/** Stops a resumeAll() for a later pause. `names` are the triggers to save. */
+function safetyYieldToPause(install, names) {
+  const { PropertiesService, Logger } = install.services
+  const script = PropertiesService.getScriptProperties()
+  const flag = JSON.stringify([...new Set(names)])
+  // The flag comes first: the pause may be about to save the triggers it finds,
+  // and must not save a list that is missing the ones removed here.
+  if (script.getProperty('SAFETY_PAUSED') !== flag) {
+    script.setProperty('SAFETY_PAUSED', flag)
+  }
+  const removedAll = safetyRemoveTriggers(install)
+  Logger.log(
+    '[safety] Nothing was resumed: pauseAll() was requested after this ' +
+      'resumeAll(). The tool stays paused.' +
+      (removedAll
+        ? ''
+        : ' Some triggers are left. Please run pauseAll() again.')
+  )
+}
+
+/**
+ * Creates the triggers and deletes the flag, unless a later pause is found.
+ * Returns null, or 'paused' if it gave way. The caller holds the script lock.
+ */
+function safetyFinishResume(install, names, existing, requestedAt) {
+  const { PropertiesService, Logger } = install.services
+  try {
+    safetyRestoreTriggers(install, names, existing)
+    if (!safetyPausedSince(install, requestedAt)) {
+      PropertiesService.getScriptProperties().deleteProperty('SAFETY_PAUSED')
+    }
+  } catch (error) {
+    // A later pause must win over a resume that failed halfway too.
+    if (!safetyPausedSince(install, requestedAt)) throw error
+    Logger.log('[safety] resumeAll() failed: ' + safetyErrorText(error))
+  }
+  // Checked again, because pauseAll() takes no lock and may have run since.
+  if (!safetyPausedSince(install, requestedAt)) return null
+  safetyYieldToPause(install, [...names, ...existing])
+  return 'paused'
 }
 
 /** Restores the triggers that safetyPauseAll or safetyUninstall removed. */
@@ -838,8 +893,17 @@ function safetyResumeAll(install) {
         Logger.log('[safety] Nothing to resume: the tool is not paused.')
         return
       }
-      safetyRestoreTriggers(install, savedNames)
-      script.deleteProperty('SAFETY_PAUSED')
+      const names = JSON.parse(savedNames)
+      if (!Array.isArray(names)) throw new Error('SAFETY_PAUSED is not a list')
+      const existing = safetyOwnHandlers(install)
+      try {
+        failure = safetyFinishResume(install, names, existing, requestedAt)
+      } catch (error) {
+        // The flag may be deleted already, and a later pauseAll() may be done and
+        // rely on it. Until a resume succeeds, the tool is paused.
+        safetySetPaused(install, [...new Set([...names, ...existing])])
+        throw error
+      }
     })
     if (locked) return failure
     Logger.log(
@@ -908,6 +972,7 @@ function safetyRecordInstall(install, schedules) {
     JSON.stringify({ ...(kept ? saved : {}), ...schedules })
   )
   script.deleteProperty('SAFETY_PAUSED')
+  script.deleteProperty('SAFETY_PAUSE_REQUESTED_AT')
   script.deleteProperty('SAFETY_UNINSTALLED_AT')
 }
 

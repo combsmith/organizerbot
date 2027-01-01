@@ -47,6 +47,22 @@ describe('safetyPauseAll', () => {
     expect(flags.every(Boolean)).toBe(true)
   })
 
+  test('saves the request time once, before the flag and any removal', () => {
+    const install = classifier({
+      properties: { SAFETY_DEFAULTS: 'legacy' },
+      userProperties: { SAFETY_DEFAULTS_MIRROR: 'legacy' },
+    })
+    const writesAtRemoval = []
+    const original = install.scriptApp.deleteTrigger
+    install.scriptApp.deleteTrigger = (trigger) => {
+      writesAtRemoval.push([...install.script.writes])
+      original(trigger)
+    }
+    safety.safetyPauseAll(install)
+    const expected = ['SAFETY_PAUSE_REQUESTED_AT', 'SAFETY_PAUSED']
+    expect(writesAtRemoval).toEqual([expected, expected, expected])
+  })
+
   test('does not wait for the script lock', () => {
     const install = classifier()
     install.scriptLock.available = false
@@ -366,6 +382,318 @@ describe('safetyResumeAll', () => {
     expect(install.scriptApp.__handlers().sort()).toEqual(
       [OTHER, ...CLASSIFIER_TRIGGERS].sort()
     )
+  })
+})
+
+describe('a pause that overlaps a resume', () => {
+  const PAUSED_AT = 1000
+  const RESUME_AT = 2000
+  const LATER = 3000
+  let clock
+
+  beforeEach(() => {
+    clock = jest.spyOn(Date, 'now').mockReturnValue(PAUSED_AT)
+  })
+  afterEach(() => clock.mockRestore())
+
+  /** A paused install whose owner is about to run resumeAll(). */
+  const pausedInstall = (options) => {
+    const install = classifier(options)
+    safety.safetyPauseAll(install)
+    clock.mockReturnValue(RESUME_AT)
+    return install
+  }
+
+  /** Runs pauseAll() once, as the owner would from a second editor tab. */
+  const pauseOnce = (install) => {
+    let result = null
+    return {
+      run: () => {
+        if (result) return
+        clock.mockReturnValue(LATER)
+        result = { ok: null }
+        Object.assign(result, safety.safetyPauseAll(install))
+      },
+      result: () => result,
+    }
+  }
+
+  /** Calls `hook` before or after the nth trigger is created. */
+  const onCreate = (install, { before, after }) => {
+    const original = install.scriptApp.newTrigger
+    let count = 0
+    install.scriptApp.newTrigger = (handler) => {
+      count++
+      if (before) before(count)
+      const builder = original(handler)
+      const create = builder.create
+      builder.create = () => {
+        const trigger = create()
+        if (after) after(count)
+        return trigger
+      }
+      return builder
+    }
+  }
+
+  /** Calls the hooks around the moment resumeAll() deletes the flag. */
+  const onFlagDelete = (install, { before, after }) => {
+    const original = install.script.deleteProperty
+    install.script.deleteProperty = (key) => {
+      if (key === 'SAFETY_PAUSED' && before) before()
+      original(key)
+      if (key === 'SAFETY_PAUSED' && after) after()
+    }
+  }
+
+  const expectPaused = (install) => {
+    expect(install.scriptApp.__handlers()).toEqual([OTHER])
+    expect(safety.safetyIsPaused(install)).toBe(true)
+    expect(pausedNames(install).sort()).toEqual([...CLASSIFIER_TRIGGERS].sort())
+    expect(install.scriptLock.held).toBe(false)
+  }
+
+  const STEPS = [
+    [
+      'while it waits for the lock',
+      (install, pause) => {
+        install.scriptLock.onAcquire = pause
+      },
+    ],
+    [
+      'before the first trigger',
+      (install, pause) => onCreate(install, { before: pause }),
+    ],
+    [
+      'between two triggers',
+      (install, pause) =>
+        onCreate(install, { after: (count) => count === 1 && pause() }),
+    ],
+    [
+      'after the last trigger',
+      (install, pause) =>
+        onCreate(install, { after: (count) => count === 3 && pause() }),
+    ],
+    [
+      'just before the flag is deleted',
+      (install, pause) => onFlagDelete(install, { before: pause }),
+    ],
+    [
+      'just after the flag is deleted',
+      (install, pause) => onFlagDelete(install, { after: pause }),
+    ],
+  ]
+
+  describe.each(['safe', 'legacy'])('on a %s install', (mode) => {
+    test.each(STEPS)('wins %s', (_step, arrange) => {
+      const install = pausedInstall({ properties: { SAFETY_DEFAULTS: mode } })
+      const pause = pauseOnce(install)
+      arrange(install, pause.run)
+
+      expect(safety.safetyResumeAll(install)).toEqual({
+        ok: false,
+        reason: 'paused',
+      })
+
+      expect(pause.result()).toEqual({ ok: true, reason: null })
+      expectPaused(install)
+      expect(install.logText()).toMatch(/pauseAll\(\) was requested after/)
+
+      // Nothing is lost: a new resume restores every trigger.
+      clock.mockReturnValue(LATER + 1)
+      expect(safety.safetyResumeAll(install)).toEqual({
+        ok: true,
+        reason: null,
+      })
+      expect(install.scriptApp.__handlers().sort()).toEqual(
+        [OTHER, ...CLASSIFIER_TRIGGERS].sort()
+      )
+    })
+  })
+
+  test('wins when the resume runs in the middle of the pause', () => {
+    const install = pausedInstall()
+    const original = install.script.setProperty
+    install.script.setProperty = (key, value) => {
+      original(key, value)
+      if (key !== 'SAFETY_PAUSE_REQUESTED_AT') return
+      install.script.setProperty = original
+      // Requested before the pause, but it only gets to run now.
+      clock.mockReturnValue(RESUME_AT)
+      expect(safety.safetyResumeAll(install).reason).toBe('paused')
+    }
+    clock.mockReturnValue(LATER)
+    expect(safety.safetyPauseAll(install).ok).toBe(true)
+    expectPaused(install)
+  })
+
+  test('does not delete the flag once it has seen the pause', () => {
+    const install = pausedInstall()
+    const pause = pauseOnce(install)
+    const deleted = jest.fn()
+    onCreate(install, { before: pause.run })
+    onFlagDelete(install, { before: deleted })
+    safety.safetyResumeAll(install)
+    expect(deleted).not.toHaveBeenCalled()
+  })
+
+  test('also saves a trigger that was added while the tool was paused', () => {
+    const install = pausedInstall({ triggers: [CLASSIFIER_TRIGGERS[0]] })
+    install.scriptApp.newTrigger(CLASSIFIER_TRIGGERS[2]).timeBased().create()
+    onCreate(install, { before: pauseOnce(install).run })
+    safety.safetyResumeAll(install)
+    expect(install.scriptApp.__handlers()).toEqual([])
+    expect(pausedNames(install)).toEqual([
+      CLASSIFIER_TRIGGERS[0],
+      CLASSIFIER_TRIGGERS[2],
+    ])
+  })
+
+  test('wins over a resume that then fails', () => {
+    const install = pausedInstall()
+    const pause = pauseOnce(install)
+    onCreate(install, {
+      before: (count) => {
+        if (count === 1) pause.run()
+        if (count === 3) throw new Error('quota')
+      },
+    })
+    expect(safety.safetyResumeAll(install).reason).toBe('paused')
+    expectPaused(install)
+    expect(install.logText()).toMatch(/quota/)
+  })
+
+  // The pause has finished and reported success, and the flag is deleted. One
+  // failing service call must not leave the tool running without its names.
+  test.each([
+    ['reading the request time', 'getProperty', 'SAFETY_PAUSE_REQUESTED_AT'],
+    ['restoring the flag', 'setProperty', 'SAFETY_PAUSED'],
+  ])('stays paused when %s fails after the flag is deleted', (_n, fn, name) => {
+    const install = pausedInstall()
+    const pause = pauseOnce(install)
+    const original = install.script[fn]
+    onFlagDelete(install, {
+      before: pause.run,
+      after: () => {
+        install.script[fn] = (key, ...rest) => {
+          if (key !== name) return original(key, ...rest)
+          install.script[fn] = original
+          throw new Error('service unavailable')
+        }
+      },
+    })
+    expect(safety.safetyResumeAll(install)).toEqual({
+      ok: false,
+      reason: 'error',
+    })
+    expect(pause.result()).toEqual({ ok: true, reason: null })
+    expectPaused(install)
+  })
+
+  test('sets the flag before it removes a trigger for the pause', () => {
+    const install = pausedInstall()
+    // The pause has only saved its request time so far.
+    onFlagDelete(install, {
+      after: () =>
+        install.script.setProperty('SAFETY_PAUSE_REQUESTED_AT', String(LATER)),
+    })
+    const flags = []
+    const original = install.scriptApp.deleteTrigger
+    install.scriptApp.deleteTrigger = (trigger) => {
+      flags.push(safety.safetyIsPaused(install))
+      original(trigger)
+    }
+    expect(safety.safetyResumeAll(install).reason).toBe('paused')
+    expect(flags).toEqual([true, true, true])
+    expectPaused(install)
+  })
+
+  test('says so when a trigger cannot be removed', () => {
+    const install = pausedInstall()
+    const pause = pauseOnce(install)
+    onFlagDelete(install, {
+      after: () => {
+        pause.run()
+        install.scriptApp
+          .newTrigger(CLASSIFIER_TRIGGERS[0])
+          .timeBased()
+          .create()
+        install.scriptApp.deleteTrigger = () => {
+          throw new Error('busy')
+        }
+      },
+    })
+    expect(safety.safetyResumeAll(install).reason).toBe('paused')
+    expect(safety.safetyIsPaused(install)).toBe(true)
+    expect(install.logText()).toMatch(/run pauseAll\(\) again/i)
+  })
+
+  test('the request time of the pause is taken before the mode check', () => {
+    const install = classifier()
+    const original = install.services.PropertiesService.getUserProperties
+    install.services.PropertiesService.getUserProperties = () => {
+      clock.mockReturnValue(LATER)
+      return original()
+    }
+    safety.safetyPauseAll(install)
+    expect(install.script.getProperty('SAFETY_PAUSE_REQUESTED_AT')).toBe(
+      String(PAUSED_AT)
+    )
+  })
+
+  test('an older pause does not replace a newer request time', () => {
+    const install = classifier()
+    install.script.setProperty('SAFETY_PAUSE_REQUESTED_AT', String(LATER))
+    safety.safetyPauseAll(install)
+    expect(install.script.getProperty('SAFETY_PAUSE_REQUESTED_AT')).toBe(
+      String(LATER)
+    )
+  })
+
+  test('installing again clears the request time', () => {
+    const install = pausedInstall()
+    safety.safetyRecordInstall(install, {})
+    expect(install.script.getProperty('SAFETY_PAUSE_REQUESTED_AT')).toBeNull()
+  })
+
+  test('uninstall() saves no pause request', () => {
+    const install = classifier()
+    safety.safetyUninstall(install)
+    expect(install.script.getProperty('SAFETY_PAUSE_REQUESTED_AT')).toBeNull()
+  })
+})
+
+describe('on a legacy install without an overlap', () => {
+  test('pause and resume work as before, plus the request time', () => {
+    const install = classifier({
+      properties: { SAFETY_DEFAULTS: 'legacy' },
+      userProperties: { SAFETY_DEFAULTS_MIRROR: 'legacy' },
+    })
+
+    expect(safety.safetyPauseAll(install)).toEqual({ ok: true, reason: null })
+    expect(install.script.getProperties()).toEqual({
+      SAFETY_DEFAULTS: 'legacy',
+      SAFETY_PAUSED: JSON.stringify(CLASSIFIER_TRIGGERS),
+      SAFETY_PAUSE_REQUESTED_AT: expect.stringMatching(/^\d+$/),
+    })
+    expect(install.scriptApp.__handlers()).toEqual([OTHER])
+
+    expect(safety.safetyResumeAll(install)).toEqual({ ok: true, reason: null })
+    expect(install.script.getProperties()).toEqual({
+      SAFETY_DEFAULTS: 'legacy',
+      SAFETY_PAUSE_REQUESTED_AT: expect.stringMatching(/^\d+$/),
+    })
+    expect(schedulesByHandler(install)).toEqual({
+      [OTHER]: {},
+      processEmailsWithAiClassifier: { everyMinutes: 5 },
+      purgeExpiredEmailsByRetentionPolicy: {
+        onWeekDay: 'WeekDay.SUNDAY',
+        atHour: 1,
+      },
+      auditEmailClassifications: { everyDays: 1, atHour: 6 },
+    })
+    expect(install.user.writes).toEqual([])
+    expect(safety.safetyStartRun(install).mode).toBe('legacy')
   })
 })
 

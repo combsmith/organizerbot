@@ -217,6 +217,7 @@ describe('ADR 0002 worked cases', () => {
 
   test.each([
     'SAFETY_PAUSED',
+    'SAFETY_PAUSE_REQUESTED_AT',
     'SAFETY_TRIGGER_SCHEDULES',
     'SAFETY_UNDO_RUN_ID',
   ])('K: %s is not proof of a safe install', (key) => {
