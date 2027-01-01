@@ -4,10 +4,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const { getAiClassifierConfig } = require('../config.gs')
+const sheetCode = require('../../safety/sheet')
 const {
   createAccount,
   createThread,
   createAttachment,
+  forgetThreads,
 } = require('./helpers/account')
 
 const COPIES = [
@@ -61,10 +63,17 @@ function openAccount({ properties = {}, ...options } = {}) {
   return account
 }
 
+/** A new install whose owner has turned the preview off. */
+const liveAccount = ({ properties, ...options } = {}) =>
+  openAccount({ properties: { DRY_RUN: 'false', ...properties }, ...options })
+
 const existingAccount = (options = {}) =>
   openAccount({ triggers: ALL_TRIGGERS, ...options })
 
 beforeEach(() => {
+  forgetThreads()
+  // safety-sheet.gs, which a new or opted-in install has.
+  Object.assign(global, sheetCode)
   jest.useFakeTimers({ now: NOW })
   global.getAiClassifierConfig = getAiClassifierConfig
   jest.spyOn(console, 'log').mockImplementation(() => {})
@@ -77,6 +86,7 @@ afterEach(() => {
   jest.restoreAllMocks()
   Object.assign(global, originals)
   delete global.SAFETY_STARTING_SETTINGS
+  Object.keys(sheetCode).forEach((name) => delete global[name])
 })
 
 const warnings = () => console.warn.mock.calls.flat().join('\n')
@@ -303,7 +313,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
 
     test.each(RUNS)('%s keeps them on a new install', (_run, run) => {
       const thread = createThread({ labels: LABELS })
-      const account = openAccount({
+      const account = liveAccount({
         search: () => [thread],
         classification: FINANCE,
       })
@@ -376,7 +386,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
 
     describe.each(RUNS)('%s', (_run, run) => {
       test.each([
-        ['a new', openAccount],
+        ['a new', liveAccount],
         ['an existing', existingAccount],
       ])('saves by default on %s install', (_kind, open) => {
         const { account } = openWithStatement(open, {})
@@ -385,7 +395,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
       })
 
       test.each([
-        ['false', openAccount],
+        ['false', liveAccount],
         ['false', existingAccount],
         ['not-a-value', existingAccount],
       ])('creates nothing in Drive when it is %s', (value, open) => {
@@ -396,7 +406,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
     })
 
     test('the thread is still filed, and not queued for a retry', () => {
-      const { account, thread } = openWithStatement(openAccount, {
+      const { account, thread } = openWithStatement(liveAccount, {
         SAVE_ATTACHMENTS: 'false',
       })
       mod[PROCESS](undefined, account.services)
@@ -407,7 +417,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
     })
 
     test('the backfill becomes a report of what is missing', () => {
-      const { account } = openWithStatement(openAccount, {
+      const { account } = openWithStatement(liveAccount, {
         SAVE_ATTACHMENTS: 'false',
       })
       const report = mod.runLiveAttachmentBackfill({}, null, account.services)
@@ -571,6 +581,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
       // It takes no services, so it reads the Apps Script globals.
       const names = ['ScriptApp', 'LockService']
       names.forEach((name) => (global[name] = account.services[name]))
+      global.safetySheetServices = () => account.services.sheetServices
       try {
         mod.revertAndQueueMissedCareerEmails(account.gmail)
       } finally {
@@ -668,7 +679,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
       ['false', 0],
       ['true', 1],
     ])('unzipExistingDriveArchive with %s', (saves, lookups) => {
-      const account = openAccount({
+      const account = liveAccount({
         properties: { SAVE_ATTACHMENTS: saves },
       })
       const folder = { getFilesByName: jest.fn(() => null) }
@@ -685,7 +696,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
       const thread = createThread({
         attachments: [createAttachment('statement.pdf')],
       })
-      const account = openAccount({ search: () => [thread] })
+      const account = liveAccount({ search: () => [thread] })
       const sortAs = (classification) => {
         account.services.classifyFn.mockReturnValue({ ...classification })
         mod.reclassifyThreadsByQuery(
@@ -712,7 +723,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
     })
 
     test('the backfill says that saving is off', () => {
-      const account = openAccount({
+      const account = liveAccount({
         properties: { SAVE_ATTACHMENTS: 'false' },
       })
       const report = mod.auditAndBackfillCanonicalAttachments(
@@ -757,19 +768,10 @@ describe.each(COPIES)('%s', (_name, mod) => {
     })
   })
 
-  describe('the warning about the 5-minute run', () => {
-    const WARNING = /apply only to the weekly purge so far/
-    test('is logged once on a safe install', () => {
-      const account = openAccount()
-      mod[PROCESS](undefined, account.services)
-      expect(warnings().match(new RegExp(WARNING, 'g'))).toHaveLength(1)
-    })
-
-    test('is not logged on a legacy install', () => {
-      const account = existingAccount()
-      mod[PROCESS](undefined, account.services)
-      expect(warnings()).not.toMatch(WARNING)
-    })
+  test('a run no longer warns that it ignores the settings', () => {
+    mod[PROCESS](undefined, openAccount().services)
+    mod[PROCESS](undefined, liveAccount().services)
+    expect(warnings()).not.toMatch(/apply only to the weekly purge/)
   })
 
   describe('one trace of an existing install is enough', () => {
@@ -816,7 +818,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
     test('do not hide the mail behind them', () => {
       const waiting = createThread({ id: 'waiting' })
       const threads = held(10)
-      const account = openAccount({
+      const account = liveAccount({
         search: mailbox([...threads, waiting]),
         classification: FINANCE,
       })
@@ -833,7 +835,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
 
     test('do not hide it when they got a new reply either', () => {
       const waiting = createThread({ id: 'waiting' })
-      const account = openAccount({
+      const account = liveAccount({
         search: mailbox([waiting], held(60)),
         classification: FINANCE,
       })
@@ -843,7 +845,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
 
     test('are left alone by the second search', () => {
       const [thread] = held(1)
-      const account = openAccount({
+      const account = liveAccount({
         search: (query) => (query.includes(UNREAD_INBOX) ? [thread] : []),
         classification: FINANCE,
       })
@@ -854,7 +856,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
 
     test('are evaluated again once trash is on', () => {
       const [thread] = held(1)
-      const account = openAccount({
+      const account = liveAccount({
         properties: { TRASH_ENABLED: 'true' },
         search: mailbox([thread]),
         classification: FINANCE,
@@ -915,6 +917,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
     test('the starting settings file is read', () => {
       global.SAFETY_STARTING_SETTINGS = {
         SAFETY_DEFAULTS: 'safe',
+        DRY_RUN: 'false',
         SAVE_ATTACHMENTS: 'false',
       }
       const account = openAccount({
@@ -978,10 +981,12 @@ describe('a mixed set of files', () => {
 describe('as Apps Script loads it', () => {
   const DIR = path.resolve(__dirname, '..')
   const FILES = ['code.gs', 'config.gs', 'gitHubSync.gs', 'safety.gs']
+  const SHEET = '../safety/optional/gmail-ai-classifier/safety-sheet.gs'
   const load = (files, account) => {
     const context = vm.createContext({
       console,
       ...account.services,
+      SpreadsheetApp: account.spreadsheets,
       Session: { getEffectiveUser: () => null },
     })
     files.forEach((file) =>
@@ -994,8 +999,8 @@ describe('as Apps Script loads it', () => {
 
   // There is no `require` there: the files find each other in one global scope.
   test.each([
-    ['in order', FILES],
-    ['in reverse', [...FILES].reverse()],
+    ['in order', [...FILES, SHEET]],
+    ['in reverse', [SHEET, ...FILES].reverse()],
   ])('the files work together, loaded %s', (_order, files) => {
     const account = openAccount()
     const context = load(files, account)
@@ -1004,6 +1009,33 @@ describe('as Apps Script loads it', () => {
     expect(account.scriptApp.__handlers().sort()).toEqual([AUDIT, PROCESS])
     expect(account.queries()[0]).toMatch(/^after:\d{10} /)
     expect(context.optIn().ok).toBe(true)
+  })
+
+  test('a live run there can be undone, and uninstall() works', () => {
+    const thread = createThread()
+    const account = liveAccount({
+      search: () => [thread],
+      classification: FINANCE,
+    })
+    const context = load([...FILES, SHEET], account)
+    context.classifyWithGemini = () => ({ ...FINANCE })
+    context.setupFiveMinuteTrigger()
+    context[PROCESS]({ triggerUid: '1' })
+    expect(thread.labelNames()).toContain('Processed')
+    const undone = context.undoRun(account.rows('Runs')[0]['Run ID'])
+    expect(undone).toMatchObject({ ok: true, undone: 1 })
+    expect(thread.labelNames()).toEqual([])
+    expect(context.uninstall().ok).toBe(true)
+    expect(account.scriptApp.__handlers()).toEqual([])
+  })
+
+  test('without safety-sheet.gs an existing install runs as before', () => {
+    const thread = createThread()
+    const account = existingAccount({ search: () => [thread] })
+    const context = load(FILES, account)
+    context.classifyWithGemini = () => ({ ...FINANCE })
+    context[PROCESS]({ triggerUid: '1' })
+    expect(thread.labelNames()).toContain('Processed')
   })
 
   test('nothing runs when safety.gs is missing', () => {

@@ -37,7 +37,10 @@
  *                      trash, description, properties (null removes one) }
  *   action, reason     the edit in plain words, and the rule behind it
  *   apply              live run only: function that makes exactly this change
- *   status, note, fingerprint, aiResult, rulesHash   dry run only, all optional
+ *   skipUnchanged      live run only, optional: when nothing would change, the
+ *                      item is 'done' without a journal row
+ *   status, note, failureNote, fingerprint, aiResult, rulesHash   dry run only,
+ *                      all optional; failureNote goes before the error text
  */
 
 const safetySheetContractVersion = 1
@@ -566,7 +569,7 @@ function safetyCount(run, status) {
  * something undo does not reverse: GitHub notes, saved attachments or filters.
  */
 function safetyCloseRun(run, { geminiRequests = 0, note = '' } = {}) {
-  if (!run.isRecorded) return { ok: true }
+  if (!run.isRecorded && !note) return { ok: true }
   try {
     safetyWriteSheet(run.install, () =>
       safetyWriteRunRow(run, geminiRequests, note)
@@ -629,6 +632,18 @@ function safetyEntryCells(entry) {
   })
 }
 
+/** Whether an item already is as its edit would leave it. */
+function safetyIsUnchanged(item, entry) {
+  if (item.type !== 'thread') return entry.before === entry.after
+  // Message by message: a new reply does not have the labels of the thread yet.
+  const { messages, add, remove } = JSON.parse(entry.prior)
+  return Object.values(messages).every(
+    (labelIds) =>
+      add.every((key) => labelIds.includes(key)) &&
+      !remove.some((key) => labelIds.includes(key))
+  )
+}
+
 function safetyCheckSize(entry) {
   if (safetyEntryCells(entry).some((t) => t.length > safetyCellTextLimit)) {
     throw new Error('Its state is too large to record in the review Sheet')
@@ -664,10 +679,43 @@ function safetyPlanEntry(run, context, item) {
     return {
       ...safetyMakeBareEntry(run, item),
       status: 'failed',
-      note: safetyErrorText(error),
+      // The tool can count its attempts in `failureNote`.
+      note: (item.failureNote || '') + safetyErrorText(error),
+      rulesHash: item.rulesHash,
       isBare: true,
     }
   }
+}
+
+/**
+ * What Plan knows about each item, by item ID: the cells a tool needs to decide
+ * whether it must look at the item again. Throws if Plan cannot be read.
+ */
+function safetyReadPlan(run) {
+  const tab = run.spreadsheet.getSheetByName('Plan')
+  const items = new Map()
+  if (tab && tab.getLastRow() > 1) {
+    safetyCheckTitles(tab, safetySheetTitles)
+    // Column by column, because the cells in between can be very large.
+    const keys = [
+      'functionName',
+      'status',
+      'note',
+      'fingerprint',
+      'aiResult',
+      'rulesHash',
+    ]
+    const read = (key) => {
+      const column = safetySheetColumns.findIndex(([name]) => name === key) + 1
+      return safetyReadCells(tab, column, 1)
+    }
+    const columns = keys.map(read)
+    read('id').forEach(([id], i) => {
+      const cells = keys.map((key, k) => [key, String(columns[k][i][0])])
+      items.set(id, Object.fromEntries(cells))
+    })
+  }
+  return { items, isFull: items.size >= safetyPlanRowLimit }
 }
 
 /** Writes planned entries. Returns how many did not fit. Holds the user lock. */
@@ -685,6 +733,7 @@ function safetyWritePlan(run, entries) {
       const cells = safetyEntryCells(entry)
       safetyWriteCells(tab, i + 2, 2, [cells.slice(1, 3)])
       safetyWriteCells(tab, i + 2, 14, [cells.slice(13, 15)])
+      if (entry.rulesHash) safetyWriteCells(tab, i + 2, 19, [cells.slice(18)])
     } else {
       const cells = safetyEntryCells({ ...entry, entryId: index[i][0] })
       safetyWriteCells(tab, i + 2, 1, [cells])
@@ -736,6 +785,39 @@ function safetyPlanItems(run, items) {
   return result
 }
 
+/**
+ * Marks the Plan rows that were worked out with other settings as out of date
+ * (ADR decision 6). Returns how many rows are out of date now.
+ */
+function safetyMarkPlanOutOfDate(run, rulesHash) {
+  try {
+    const tab = run.spreadsheet.getSheetByName('Plan')
+    if (!tab || tab.getLastRow() <= 1) return 0
+    return safetyWriteSheet(run.install, () => {
+      safetyCheckTitles(tab, safetySheetTitles)
+      const hashes = safetyReadCells(tab, safetySheetColumns.length, 1)
+      const statuses = safetyReadCells(tab, safetyStatusColumn, 1)
+      const rows = hashes.flatMap(([hash], i) => {
+        const status = statuses[i]?.[0]
+        return hash && hash !== rulesHash && status !== 'out of date'
+          ? [i + 2]
+          : []
+      })
+      for (const block of safetyRowBlocks(rows)) {
+        const values = block.map(() => ['out of date'])
+        safetyWriteCells(tab, block[0], safetyStatusColumn, values)
+      }
+      return rows.length
+    })
+  } catch (error) {
+    run.install.services.Logger.log(
+      '[safety] Could not mark old rows in Plan. The next dry run tries again. ' +
+        safetyErrorText(error)
+    )
+    return 0
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Live run: record first, then change
 // ---------------------------------------------------------------------------
@@ -785,6 +867,10 @@ function safetyApplyGroup(run, items) {
       const entry = {
         ...safetyMakeEntry(run, context, item),
         status: 'pending',
+      }
+      if (item.skipUnchanged && safetyIsUnchanged(item, entry)) {
+        results[i].status = 'done'
+        return
       }
       safetyCheckSize(entry)
       recorded.push({ item, entry, result: results[i] })
@@ -896,19 +982,16 @@ function safetyCompareEntries(a, b) {
   return a.runId < b.runId ? -1 : 1
 }
 
-/**
- * Every journal entry, of any run, for the items that `runId` changed. Cells are
- * read in full only for these, because a journal can be very large.
- */
-function safetyReadJournal(spreadsheet, runId) {
-  const tabs = safetyJournalTabs(spreadsheet).map((tab) => {
+/** The journal tabs, each with the cells that say which item a row is about. */
+function safetyReadJournalIndex(spreadsheet) {
+  return safetyJournalTabs(spreadsheet).map((tab) => {
     safetyCheckTitles(tab, safetySheetTitles)
     return { tab, index: safetyReadCells(tab, 1, safetyIndexColumns) }
   })
-  const ids = new Set()
-  for (const { index } of tabs) {
-    index.filter((c) => c[1] === runId).forEach((c) => ids.add(c[5]))
-  }
+}
+
+/** The entries for these item IDs, oldest first. */
+function safetyReadEntries(tabs, ids) {
   const entries = []
   for (const { tab, index } of tabs) {
     const rows = []
@@ -925,6 +1008,27 @@ function safetyReadJournal(spreadsheet, runId) {
     }
   }
   return entries.sort(safetyCompareEntries)
+}
+
+/**
+ * Every journal entry, of any run, for the items that `runId` changed. Cells are
+ * read in full only for these, because a journal can be very large.
+ */
+function safetyReadJournal(spreadsheet, runId) {
+  const tabs = safetyReadJournalIndex(spreadsheet)
+  const ids = new Set()
+  for (const { index } of tabs) {
+    index.filter((c) => c[1] === runId).forEach((c) => ids.add(c[5]))
+  }
+  return safetyReadEntries(tabs, ids)
+}
+
+/** Every journal entry for these item IDs, oldest first, during a run. */
+function safetyFindEntries(run, itemIds) {
+  return safetyReadEntries(
+    safetyReadJournalIndex(run.spreadsheet),
+    new Set(itemIds)
+  )
 }
 
 function safetyBlockedBy(entry) {
@@ -1329,10 +1433,13 @@ if (typeof module !== 'undefined' && module.exports) {
     safetyCompareEntries,
     safetySheetContractVersion,
     safetySheetServices,
+    safetyReadPlan,
     safetyOpenRun,
     safetyPlanItems,
+    safetyMarkPlanOutOfDate,
     safetyApplyChanges,
     safetyCloseRun,
+    safetyFindEntries,
     safetyUndoRun,
   }
 }
