@@ -319,6 +319,20 @@ describe('whole-thread age (AC 3)', () => {
     })
   })
 
+  test.each([
+    ['older_than:90d', '30d', 90],
+    ['older_than:30d', '90d', 90],
+    ['from:news@example.com', '30d', 30],
+  ])(
+    'with %s and olderThan %s the oldest age counts',
+    (query, olderThan, days) => {
+      expect(tool.retentionCutoff({ query, olderThan }, AT)).toEqual({
+        readable: true,
+        cutoff: AT - days * DAY,
+      })
+    }
+  )
+
   test('reads dates, and an olderThan field first', () => {
     const date = Date.UTC(2020, 1, 3)
     expect(tool.retentionCutoff({ query: 'before:2020/2/3' }, AT).cutoff).toBe(
@@ -976,6 +990,66 @@ describe('a thread that not every rule could label', () => {
     // It looks around the saved position, then goes on from there.
     expect(offsets[1]).toBe(offsets[0] + 50 - 5)
     expect(env.mailbox.labelsOf('both')).toContain('Retention/Permanent')
+  })
+
+  test('is found too if it comes up in front of the saved position', () => {
+    const env = setUp(
+      range(300, (i) => [
+        `k${i}`,
+        [
+          mail(50, 'clinic@example.com', ['H1', 'P1']),
+          mail(1 + i / 1000, 'clinic@example.com', []),
+        ],
+      ]),
+      {
+        labels: {
+          H1: 'Family/Health',
+          P1: 'Retention/Permanent',
+          T1: NEWS,
+          T2: 'Retention/30-Days',
+        },
+        properties: LIVE_TRASH,
+      }
+    )
+    Object.assign(env.mailbox.threads, { old: [tagged(90)] })
+    run(env)
+    // Gmail lists threads by their newest message, so these are in front only
+    // because the search order is changed here.
+    const { search } = env.mailbox.gmailApp
+    const original = search.getMockImplementation()
+    env.mailbox.threads.late = [tagged(90, 'clinic@example.com')]
+    search.mockImplementation((query, offset, max) => {
+      const all = original(query, 0, 9999)
+      const isLate = (thread) => thread.getId() === 'late'
+      return [...all.filter(isLate), ...all.filter((t) => !isLate(t))].slice(
+        offset,
+        offset + max
+      )
+    })
+    run(env)
+    expect(env.mailbox.labelsOf('old')).toContain('TRASH')
+    expect(env.mailbox.labelsOf('late')).not.toContain('TRASH')
+    for (let i = 0; i < 3; i++) run(env)
+    expect(env.mailbox.labelsOf('late')).toContain('Retention/Permanent')
+    expect(env.mailbox.labelsOf('late')).not.toContain('TRASH')
+  })
+
+  test('nothing is trashed if the last look at the searches is cut short', () => {
+    const env = setUp(
+      { old: [tagged(90)] },
+      {
+        labels: TAGGED,
+        properties: LIVE_TRASH,
+      }
+    )
+    const { search } = env.mailbox.gmailApp
+    const original = search.getMockImplementation()
+    search.mockImplementation((query, offset, max) => {
+      if (max === 500) env.script.setProperty('SAFETY_PAUSED', 'true')
+      return original(query, offset, max)
+    })
+    run(env)
+    expect(env.mailbox.labelsOf('old')).not.toContain('TRASH')
   })
 
   test('with very many of them, nothing is archived or trashed', () => {

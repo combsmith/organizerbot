@@ -127,6 +127,8 @@ const retentionItemsPerRun = 250
 const retentionItemsPerDay = 2000
 // Their IDs are saved in a Script Property, which holds 9 KB.
 const retentionUnlabelledLimit = 200
+// Gmail returns at most 500 threads for one search.
+const retentionSearchPageSize = 500
 // How far a saved position may have moved and still be found again.
 const retentionResumeWindow = 50
 // Apps Script stops a run after 6 minutes.
@@ -186,31 +188,34 @@ function retentionDate(text) {
 
 /**
  * The time every message of a thread must be older than for this rule to act. It
- * is read from the rule's `olderThan` ('30d') if it has one, otherwise from its
- * search, so rules an owner wrote keep working. With several ages the oldest
- * one counts. `cutoff` is null for a rule without an age. If there is an age
+ * is read from the rule's search, so rules an owner wrote keep working, and from
+ * its `olderThan` ('30d') if it has one. With several ages the oldest one
+ * counts. `cutoff` is null for a rule without an age. If there is an age
  * that cannot be read, `readable` is false and the rule must not act.
  */
 function retentionCutoff(rule, now) {
+  if (rule.olderThan !== undefined) {
+    const duration = retentionDuration(rule.olderThan)
+    if (duration === null) return { readable: false, cutoff: null }
+    const own = now - duration
+    const { cutoff } = retentionCutoff({ query: rule.query }, now)
+    return { readable: true, cutoff: Math.min(own, cutoff ?? own) }
+  }
   const cutoffs = []
   const addDuration = (text) => {
     const duration = retentionDuration(text)
     cutoffs.push(duration === null ? null : now - duration)
   }
-  if (rule.olderThan !== undefined) {
-    addDuration(rule.olderThan)
-  } else {
-    const query = String(rule.query).toLowerCase()
-    const pattern =
-      /(-?)\b(older_than|newer_than|older|before|newer|after):"?([^\s(){}"]*)/g
-    const terms = [...query.matchAll(pattern)]
-    // "Not" in front of a group turns the meaning of the ages in it around.
-    if (terms.length > 0 && /-[({]/.test(query)) cutoffs.push(null)
-    for (const [, not, operator, value] of terms) {
-      if (/^(older|before)/.test(operator) === (not === '-')) continue
-      if (operator.endsWith('_than')) addDuration(value)
-      else cutoffs.push(retentionDate(value))
-    }
+  const query = String(rule.query).toLowerCase()
+  const pattern =
+    /(-?)\b(older_than|newer_than|older|before|newer|after):"?([^\s(){}"]*)/g
+  const terms = [...query.matchAll(pattern)]
+  // "Not" in front of a group turns the meaning of the ages in it around.
+  if (terms.length > 0 && /-[({]/.test(query)) cutoffs.push(null)
+  for (const [, not, operator, value] of terms) {
+    if (/^(older|before)/.test(operator) === (not === '-')) continue
+    if (operator.endsWith('_than')) addDuration(value)
+    else cutoffs.push(retentionDate(value))
   }
   if (cutoffs.includes(null)) return { readable: false, cutoff: null }
   return {
@@ -629,6 +634,40 @@ function retentionNoteUnlabelled(ctx, { key }, ids) {
   unlabelled[key] = [...new Set([...own, ...ids])].slice(0, Math.max(0, room))
 }
 
+/**
+ * The classification rules that still find each thread, by thread ID. A thread
+ * can come up in front of the saved position of a search after a run went past
+ * it, so this is read again before anything is archived or trashed. Null if the
+ * time ran out.
+ */
+function retentionRulesStillFinding(ctx) {
+  const found = new Map()
+  for (const { query, tagRule } of retentionTagSearches(ctx.config)) {
+    for (let offset = 0, size = retentionSearchPageSize; ; offset += size) {
+      if (retentionMustStop(ctx)) return null
+      const page = ctx.gmailApp.search(query, offset, size)
+      for (const thread of page) {
+        const id = thread.getId()
+        found.set(id, [...(found.get(id) || []), tagRule])
+      }
+      if (page.length < size) break
+    }
+  }
+  return found
+}
+
+/** Whether a classification rule finds the thread but its label is missing. */
+function retentionLacksLabel(ctx, thread) {
+  const rules = ctx.stillFinding.get(thread.getId()) || []
+  const names = rules.length > 0 ? thread.getLabels() : []
+  return rules.some(
+    (rule) =>
+      !names.some((label) =>
+        retentionSameLabel(label.getName(), rule.taxonomyLabel)
+      )
+  )
+}
+
 /** Turns a page of results into candidates, each with its decision. */
 function retentionDecidePage(ctx, search, threads) {
   const held =
@@ -650,11 +689,15 @@ function retentionDecidePage(ctx, search, threads) {
       heldMessages: held.get(id) || known.heldMessages,
     }
     if (ctx.settings.dryRun) ctx.candidates.set(id, candidate)
-    if (unlabelled.has(id)) {
-      const reason = 'It could not get all its labels yet'
-      return { id, candidate, decision: { edit: {}, action: 'None', reason } }
-    }
     try {
+      const isChecked = ctx.isSafe && !ctx.settings.dryRun && !search.tagRule
+      if (
+        unlabelled.has(id) ||
+        (isChecked && retentionLacksLabel(ctx, thread))
+      ) {
+        const reason = 'It could not get all its labels yet'
+        return { id, candidate, decision: { edit: {}, action: 'None', reason } }
+      }
       return { id, candidate, decision: retentionDecide(ctx, candidate) }
     } catch (error) {
       const reason = 'The thread cannot be read: ' + safetyErrorText(error)
@@ -890,6 +933,8 @@ function retentionProcess(ctx) {
       )
       if (isTooMany) return
     }
+    ctx.stillFinding = retentionRulesStillFinding(ctx)
+    if (!ctx.stillFinding) return
   } else {
     ctx.classify(ctx.config.classificationRules)
   }
@@ -941,6 +986,7 @@ function retentionRunSafely(project, install, { mode, settings }) {
     cursor: retentionReadCursor(install, retentionRulesHash(config, settings)),
     candidates: new Map(),
     planned: null,
+    stillFinding: null,
     unreadableRules: new Set(),
     run: null,
     stopped: null,
