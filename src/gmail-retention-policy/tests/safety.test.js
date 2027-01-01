@@ -653,9 +653,15 @@ describe('when a run must not start or continue', () => {
 })
 
 describe('daily caps', () => {
+  // The tool counts days in the local time zone, so the fixtures must too.
+  const localDay = () => {
+    const date = new Date(now)
+    const pad = (n) => String(n).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  }
   const counters = (values) => ({
     SAFETY_DAILY_COUNTERS: JSON.stringify({
-      day: '2027-01-01',
+      day: localDay(),
       geminiRequests: 0,
       items: 0,
       dryRunMs: 0,
@@ -688,9 +694,10 @@ describe('daily caps', () => {
     expect(run(setUp({ old: [mail(90)] }, { properties })).ok).toBe(true)
   })
 
-  test.each(['oops', '{"day":"2027-01-01","items":"many"}', 'null'])(
+  test.each(['oops', '{"day":"TODAY","items":"many"}', 'null'])(
     'counters that cannot be read (%s) stop the run',
-    (saved) => {
+    (text) => {
+      const saved = text.replace('TODAY', localDay())
       const env = setUp({}, { properties: { SAFETY_DAILY_COUNTERS: saved } })
       expect(run(env).reason).toBe('daily-cap')
       expect(env.logText()).toContain('SAFETY_DAILY_COUNTERS')
