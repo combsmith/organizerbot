@@ -2,6 +2,9 @@ const {
   createPropertyStore,
   createScriptApp,
   createLockService,
+  createSpreadsheetApp,
+  createGmailService,
+  createDriveService,
 } = require('../../../../test-utils/mocks')
 
 /** Tool details as ADR 0002 decisions 1 and 2 list them. */
@@ -96,4 +99,31 @@ function createInstall(
   }
 }
 
-module.exports = { TOOLS, createInstall }
+/**
+ * A safe install that is live, with the review Sheet, Gmail and Drive services.
+ * `mail` and `files` are the contents of the fake Gmail and Drive.
+ */
+function createSheetInstall(
+  toolName,
+  { mail, files, properties, ...options } = {}
+) {
+  const install = createInstall(toolName, {
+    properties: {
+      SAFETY_DEFAULTS: 'safe',
+      DRY_RUN: 'false',
+      TRASH_ENABLED: 'true',
+      ...properties,
+    },
+    ...options,
+  })
+  let uuid = 0
+  Object.assign(install.services, {
+    SpreadsheetApp: createSpreadsheetApp(),
+    Gmail: createGmailService(mail),
+    Drive: createDriveService(files),
+    Utilities: { getUuid: () => `${String(++uuid).padStart(8, '0')}-0000` },
+  })
+  return install
+}
+
+module.exports = { TOOLS, createInstall, createSheetInstall }

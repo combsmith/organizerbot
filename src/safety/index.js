@@ -915,6 +915,12 @@ function safetyRecordInstall(install, schedules) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     safetyContractVersion,
+    // Used by safety-sheet.gs, which shares this scope in Apps Script.
+    safetyUserLockWaitMs,
+    safetyScriptLockWaitMs,
+    safetyErrorText,
+    safetyHas,
+    safetyWithLock,
     safetyReadSettings,
     safetyDryRunMayStart,
     safetyStartRun,
