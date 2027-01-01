@@ -236,7 +236,7 @@ function retentionSameLabel(a, b) {
 
 /** The conditions of a search as { not, operator, value }, or null if it has OR. */
 function retentionSearchTerms(query) {
-  const words = String(query).match(/"[^"]*"|[^\s"]*"[^"]*"|[^\s"]+/g) || []
+  const words = String(query).match(/"[^"]*"|[^\s"]+/g) || []
   if (words.some((word) => /[(){}|]|^or$/i.test(word))) return null
   return words.map((word) => {
     const match = /^(-?)([a-z_]+):"?([^"]*)"?$/i.exec(word)
