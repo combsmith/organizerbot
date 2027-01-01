@@ -154,7 +154,7 @@ To stop it, set `RETENTION_PURGE_ENABLED` to `false`.
 2. Write down which triggers the project has, then run `stopAllTriggers()` to remove them.
 3. Wait for any run that is still in progress to finish (check **Executions** in the Apps Script editor).
 4. Replace `code.gs`, `config.gs`, `gitHubSync.gs` and `safety.gs` together, and check that all four are the new versions. A mixed set may stop runs with `[contract-mismatch]`, but do not rely on that.
-5. Restore only the triggers you want, with `setupFiveMinuteTrigger()` (and `setupWeeklyRetentionTrigger()` if you use the purge).
+5. Restore the triggers with `setupFiveMinuteTrigger()`. On a `legacy` install it also creates the weekly purge trigger, as before. If you do not want the purge, delete that `purgeExpiredEmailsByRetentionPolicy` trigger afterwards.
 
 **Rolling back.** Older code ignores the scope and purge settings described here. Remove the triggers first, as in step 2, and leave them removed unless you accept the old behaviour: it works through your whole inbox and can run the purge.
 
