@@ -762,10 +762,12 @@ function safetyPauseAll(install) {
   return safetyRunLifecycle(install, 'pauseAll', true, () => {
     // Saved before the flag is read: a resumeAll() in progress may delete the
     // flag straight after, and then looks for this time.
-    PropertiesService.getScriptProperties().setProperty(
-      'SAFETY_PAUSE_REQUESTED_AT',
-      String(requestedAt)
-    )
+    // Never replaces a newer request with this older one.
+    const script = PropertiesService.getScriptProperties()
+    const current = Number(script.getProperty('SAFETY_PAUSE_REQUESTED_AT'))
+    if (!(current >= requestedAt)) {
+      script.setProperty('SAFETY_PAUSE_REQUESTED_AT', String(requestedAt))
+    }
     safetySetPaused(install, safetyOwnHandlers(install))
     if (!safetyRemoveTriggers(install)) return 'triggers-left'
     install.services.Logger.log(

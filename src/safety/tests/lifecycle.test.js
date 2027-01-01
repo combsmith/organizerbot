@@ -596,6 +596,15 @@ describe('a pause that overlaps a resume', () => {
     )
   })
 
+  test('an older pause does not replace a newer request time', () => {
+    const install = classifier()
+    install.script.setProperty('SAFETY_PAUSE_REQUESTED_AT', String(LATER))
+    safety.safetyPauseAll(install)
+    expect(install.script.getProperty('SAFETY_PAUSE_REQUESTED_AT')).toBe(
+      String(LATER)
+    )
+  })
+
   test('installing again clears the request time', () => {
     const install = pausedInstall()
     safety.safetyRecordInstall(install, {})
