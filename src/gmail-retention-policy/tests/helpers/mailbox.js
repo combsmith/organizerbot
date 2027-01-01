@@ -15,7 +15,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const UNIT_DAYS = { d: 1, m: 30, y: 365 }
 
 const isSimpleName = (name) => /^[\w/ -]+$/.test(name)
-const asSearchTerm = (name) => name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')
+// Seen in a real Gmail account: only these characters may be written as "-".
+const asSearchTerm = (name) => name.toLowerCase().replace(/[\s/"&(){}|]/g, '-')
 
 /**
  * GmailApp over the same mail as the fake Gmail advanced service. Like Gmail,

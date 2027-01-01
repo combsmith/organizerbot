@@ -392,6 +392,14 @@ describe('gmail-retention-policy README', () => {
     expect(warning).toContain('opted in')
   })
 
+  test('the update steps do not turn a new install into an existing one', () => {
+    const steps = readme.split(/^## Updating$/m)[1].split(/^###/m)[0]
+    const step = steps.match(/^1\. .*$/m)[0]
+    expect(step).toContain('`SAFETY_DEFAULTS`')
+    expect(step).toContain('no value')
+    expect(step).toMatch(/do not change/i)
+  })
+
   test('only new and opting-in owners are told to add the Sheet file', () => {
     const [before, after] = readme.split('### New install or opting in')
     expect(before).not.toContain('(../safety/optional/')

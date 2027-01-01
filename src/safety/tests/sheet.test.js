@@ -216,6 +216,25 @@ describe('rows worked out with other settings', () => {
     expect(statuses(install)[0]).toEqual(['t1', 'planned'])
   })
 
+  test('fingerprints are read only from rows with the same settings', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    const item = (id, rulesHash) => ({
+      ...archive(install, id),
+      rulesHash,
+      fingerprint: 'f-' + id,
+    })
+    expect(sheet.safetyReadFingerprints(run, 'new').size).toBe(0)
+    sheet.safetyPlanItems(run, [item('t1', 'old'), item('t2', 'new')])
+    expect([...sheet.safetyReadFingerprints(run, 'new')]).toEqual([
+      ['t2', 'f-t2'],
+    ])
+    const tab = spreadsheetOf(install).getSheetByName('Plan')
+    tab.getRange(1, 1, 1, 1).setValues([['Other']])
+    expect(sheet.safetyReadFingerprints(run, 'new')).toBeNull()
+    expect(install.logText()).toContain('Could not read the plan')
+  })
+
   test('an empty Plan has none', () => {
     const { run } = openRun(dry())
     expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)

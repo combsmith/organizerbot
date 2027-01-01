@@ -765,6 +765,37 @@ function safetyMarkPlanOutOfDate(run, rulesHash) {
   }
 }
 
+/**
+ * The Fingerprint cell of each Plan row worked out with these settings, by item
+ * ID. Null, with a log entry, if Plan cannot be read.
+ */
+function safetyReadFingerprints(run, rulesHash) {
+  try {
+    const tab = run.spreadsheet.getSheetByName('Plan')
+    if (!tab || tab.getLastRow() <= 1) return new Map()
+    safetyCheckTitles(tab, safetySheetTitles)
+    // Column by column, because the cells in between can be very large.
+    const read = (key) => {
+      const column = safetySheetColumns.findIndex(([name]) => name === key) + 1
+      return safetyReadCells(tab, column, 1).map(([cell]) => cell)
+    }
+    const hashes = read('rulesHash')
+    const fingerprints = read('fingerprint')
+    const rows = read('id').map((id, i) => [id, fingerprints[i], hashes[i]])
+    return new Map(
+      rows
+        .filter(([, , hash]) => hash === rulesHash)
+        .map(([id, fingerprint]) => [id, fingerprint])
+    )
+  } catch (error) {
+    run.install.services.Logger.log(
+      '[safety] Could not read the plan, so nothing was planned. ' +
+        safetyErrorText(error)
+    )
+    return null
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Live run: record first, then change
 // ---------------------------------------------------------------------------
@@ -1379,6 +1410,7 @@ if (typeof module !== 'undefined' && module.exports) {
     safetyOpenRun,
     safetyPlanItems,
     safetyMarkPlanOutOfDate,
+    safetyReadFingerprints,
     safetyApplyChanges,
     safetyCloseRun,
     safetyFindEntries,

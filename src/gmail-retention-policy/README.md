@@ -78,13 +78,13 @@ The rest of this section describes a new or opted-in install.
 
 **Threads held for review.** While `TRASH_ENABLED` is `false`, later runs skip a thread with the label `OrganizerBot/Review (retention)`. A new message in the thread ends the hold, as long as the journal still has its row (30 days). When you set `TRASH_ENABLED` to `true`, held threads are checked again: those that are due go to Trash, and the others lose the label. On an existing install, set it to `true` rather than deleting it, or the label stays on.
 
-**Limits.** One run looks at up to 250 threads, and one day at up to 2,000. Previews use at most 20 minutes a day. The next run continues where the last one stopped. Nothing is archived or trashed until all matching threads have their labels, so a large mailbox can take days to get that far.
+**Limits.** One run looks at up to 250 threads, and one day at up to 2,000. Previews use at most 20 minutes a day. The next run continues where the last one stopped. Nothing is archived or trashed until the label searches are finished, so a large mailbox can take days to get that far. A thread that could not get all its labels is left alone until it has them.
 
 ### Preview
 
 While `DRY_RUN` is on, each run fills in the `Plan` tab of a Google Sheet named `OrganizerBot Review - gmail-retention-policy` in your Google Drive. It has one row per thread, with what would change and why. That includes threads that would get a label and then be archived or trashed in the same run.
 
-- A large mailbox takes several runs. If two rules match one thread, its row can show the result of only one of them until a run finds both. A live run adds all labels first.
+- A large mailbox takes several runs. Until they have followed every rule to its end, the row of a thread that matches several rules can show the result of only some of them.
 - After you change a rule or a setting, older rows show `out of date` until a run reaches them again. A row stays that way when no rule finds the thread any more.
 - The Sheet holds subjects and senders. The tool never shares it.
 
@@ -110,7 +110,7 @@ These work on every install.
 
 Replace all files together while the tool is stopped. Older code ignores every setting above and can trash mail.
 
-1. If you have not opted in, add the Script Property `SAFETY_DEFAULTS` with the value `legacy`.
+1. Look at the Script Property `SAFETY_DEFAULTS`. If it is `safe` or `legacy`, do not change it. If it has no value and you used this tool before it had a preview, add it with the value `legacy`. On an install that previews first, `legacy` would make the next run trash mail without asking.
 2. Run `pauseAll()`. If your version does not have it, delete the trigger on the **Triggers** page instead.
 3. Wait until **Executions** shows no active run.
 4. Replace `code.gs`, `retention-logic.gs` and `safety.gs` (add it if it is missing), and `safety-sheet.gs` if you have it. Keep your own `config.gs` and `appsscript.json`. If the files do not match, the tool stops and logs `[contract-mismatch]`.

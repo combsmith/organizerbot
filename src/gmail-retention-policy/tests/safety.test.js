@@ -370,10 +370,10 @@ describe('labels with brackets or a comma', () => {
     run(env)
     expect(env.mailbox.labelsOf('t')).toContain(name)
     expect(env.mailbox.gmailApp.search.mock.calls[0][0]).toContain(
-      '-label:Shops--EU--UK-'
+      '-label:Shops--EU,-UK-'
     )
     expect(
-      env.mailbox.gmailApp.search('label:Shops--EU--UK-', 0, 9)
+      env.mailbox.gmailApp.search('label:Shops--EU,-UK-', 0, 9)
     ).toHaveLength(1)
     run(env)
     expect(env.rows('Journal')).toHaveLength(1)
@@ -836,5 +836,347 @@ describe('createRetentionTrigger', () => {
     const env = setUp({}, { safetyContract: null })
     expect(tool.createRetentionTrigger(env.project).ok).toBe(false)
     expect(env.scriptApp.__handlers()).toEqual([])
+  })
+})
+
+describe('a thread that not every rule could label', () => {
+  const both = () => ({
+    both: [mail(900), mail(800, 'clinic@example.com')],
+    old: [mail(90)],
+  })
+  /** Changes what a search returns, and says if it is the Permanent rule's. */
+  const onClinicSearch = (env, change) => {
+    const { search } = env.mailbox.gmailApp
+    const original = search.getMockImplementation()
+    search.mockImplementation((query, ...rest) =>
+      change(query.includes('clinic@'), original(query, ...rest))
+    )
+  }
+
+  test('is not trashed when its journal row could not be written', () => {
+    const env = setUp(both(), { properties: LIVE_TRASH })
+    let isOnce = true
+    onClinicSearch(env, (isClinic, threads) => {
+      env.userLock.available = !(isClinic && isOnce)
+      if (isClinic) isOnce = false
+      return threads
+    })
+    run(env)
+    expect(env.mailbox.labelsOf('both')).not.toContain('Retention/Permanent')
+    expect(env.mailbox.labelsOf('both')).not.toContain('TRASH')
+    expect(env.mailbox.labelsOf('old')).toContain('TRASH')
+    expect(env.logText()).toContain('could not get all labels')
+    run(env)
+    expect(env.mailbox.labelsOf('both')).toContain('Retention/Permanent')
+    expect(env.mailbox.labelsOf('both')).not.toContain('TRASH')
+    const saved = JSON.parse(env.script.getProperty('SAFETY_DRY_RUN_CURSOR'))
+    const { unlabelled } = saved.runGmailRetentionAutomation
+    expect(Object.values(unlabelled).flat()).toEqual([])
+  })
+
+  test('is not trashed when it could not be read', () => {
+    const env = setUp(both(), { properties: LIVE_TRASH })
+    onClinicSearch(env, (isClinic, threads) =>
+      threads.map((thread) =>
+        isClinic
+          ? {
+              ...thread,
+              getLabels: () => {
+                throw new Error('Try later')
+              },
+            }
+          : thread
+      )
+    )
+    run(env)
+    expect(env.mailbox.labelsOf('both')).not.toContain('TRASH')
+    expect(env.mailbox.labelsOf('old')).toContain('TRASH')
+  })
+
+  test('is remembered when the searches take more than one run', () => {
+    const env = setUp(
+      Object.assign(
+        both(),
+        range(400, (i) => [`c${i}`, [mail(1000 + i, 'clinic@example.com')]])
+      ),
+      { properties: LIVE_TRASH }
+    )
+    const { createLabel } = env.mailbox.gmailApp
+    const original = createLabel.getMockImplementation()
+    createLabel.mockImplementation((name) => {
+      if (name !== 'Retention/Permanent') return original(name)
+      createLabel.mockImplementation(original)
+      throw new Error('Gmail is busy')
+    })
+    run(env)
+    expect(env.mailbox.gmailApp.moveThreadsToTrash).not.toHaveBeenCalled()
+    run(env)
+    expect(env.mailbox.labelsOf('old')).toContain('TRASH')
+    expect(env.mailbox.labelsOf('both')).not.toContain('TRASH')
+    run(env)
+    expect(env.mailbox.labelsOf('both')).toContain('Retention/Permanent')
+  })
+
+  test('is found too if the owner deleted mail since the last run', () => {
+    const replied = (i) => [
+      mail(50 + i / 1000, 'clinic@example.com', ['H1', 'P1']),
+      mail(1 + i / 1000, 'clinic@example.com', []),
+    ]
+    const env = setUp(
+      Object.assign(
+        range(300, (i) => [`k${i}`, replied(i)]),
+        both()
+      ),
+      {
+        labels: { H1: 'Family/Health', P1: 'Retention/Permanent' },
+        properties: LIVE_TRASH,
+      }
+    )
+    run(env)
+    expect(env.mailbox.labelsOf('both')).toContain('Retention/30-Days')
+    for (let i = 0; i < 80; i++) delete env.mailbox.threads[`k${i}`]
+    for (let i = 0; i < 4; i++) run(env)
+    expect(env.mailbox.labelsOf('both')).toContain('Retention/Permanent')
+    expect(env.mailbox.labelsOf('both')).not.toContain('TRASH')
+    expect(env.mailbox.labelsOf('old')).toContain('TRASH')
+  })
+
+  test('is found too if the owner deleted only a few', () => {
+    const env = setUp(
+      Object.assign(
+        range(300, (i) => [
+          `k${i}`,
+          [
+            mail(50, 'clinic@example.com', ['H1', 'P1']),
+            mail(1 + i / 1000, 'clinic@example.com', []),
+          ],
+        ]),
+        both()
+      ),
+      {
+        labels: { H1: 'Family/Health', P1: 'Retention/Permanent' },
+        properties: LIVE_TRASH,
+      }
+    )
+    run(env)
+    const before = env.mailbox.gmailApp.search.mock.calls.length
+    for (let i = 0; i < 5; i++) delete env.mailbox.threads[`k${i}`]
+    run(env)
+    const offsets = env.mailbox.gmailApp.search.mock.calls
+      .slice(before)
+      .filter(([query]) => query.includes('clinic@'))
+      .map(([, offset]) => offset)
+    // It looks around the saved position, then goes on from there.
+    expect(offsets[1]).toBe(offsets[0] + 50 - 5)
+    expect(env.mailbox.labelsOf('both')).toContain('Retention/Permanent')
+  })
+
+  test('with very many of them, nothing is archived or trashed', () => {
+    const env = setUp(
+      Object.assign(
+        { old: [tagged(90)] },
+        range(220, (i) => [`c${i}`, [mail(100, 'clinic@example.com')]])
+      ),
+      { labels: { ...TAGGED }, properties: LIVE_TRASH }
+    )
+    env.mailbox.gmailApp.createLabel.mockImplementation(() => {
+      throw new Error('Gmail is busy')
+    })
+    run(env)
+    expect(env.mailbox.labelsOf('old')).not.toContain('TRASH')
+    const saved = env.script.getProperty('SAFETY_DRY_RUN_CURSOR')
+    // 200 IDs of 16 characters must fit in one Script Property of 9 KB.
+    expect(
+      Object.values(
+        JSON.parse(saved).runGmailRetentionAutomation.unlabelled
+      ).flat()
+    ).toHaveLength(201)
+  })
+})
+
+describe('a preview that takes several runs', () => {
+  test('keeps the results of every rule that matches a thread', () => {
+    const env = setUp(
+      Object.assign(
+        range(400, (i) => [`s${i}`, [mail(10, 'shop@example.com')]]),
+        { both: [mail(200), mail(190, 'shop@example.com')] }
+      ),
+      { properties: { TRASH_ENABLED: 'true' } }
+    )
+    const actions = Array.from({ length: 4 }, () => {
+      run(env)
+      return planFor(env, 'both').Action
+    })
+    expect(actions[0]).not.toContain('Projects/Business')
+    for (const action of actions.slice(1)) {
+      expect(action).toContain(NEWS)
+      expect(action).toContain('Projects/Business')
+      expect(action).toMatch(/move to Trash$/)
+    }
+  })
+
+  test('still says Trash when a later run finds only a rule without effect', () => {
+    const env = setUp(
+      Object.assign(
+        range(300, (i) => [`n${i}`, [mail(10 + i / 100)]]),
+        range(600, (i) => [`a${i}`, [mail(300, 'x@example.com', ['A1'])]]),
+        { t: [mail(200, 'news@example.com', ['A1'])] }
+      ),
+      {
+        labels: { A1: 'Retention/Archive-60-Days' },
+        rules: {
+          classificationRules: RULES.classificationRules,
+          executionRules: [
+            RULES.executionRules[0],
+            {
+              tag: 'Retention/Archive-60-Days',
+              action: 'archive',
+              query: 'label:Retention/Archive-60-Days older_than:60d',
+            },
+          ],
+        },
+        properties: { TRASH_ENABLED: 'true' },
+      }
+    )
+    const actions = Array.from({ length: 12 }, () => {
+      env.script.deleteProperty('SAFETY_DAILY_COUNTERS')
+      run(env)
+      return planFor(env, 't').Action
+    })
+    expect(actions[0]).toBe('None')
+    const first = actions.findIndex((action) => /Trash$/.test(action))
+    expect(first).toBeGreaterThan(0)
+    expect(actions.slice(first).every((a) => /Trash$/.test(a))).toBe(true)
+  })
+
+  test('stops when Plan cannot be read', () => {
+    const env = setUp({ old: [mail(90)] })
+    run(env)
+    const [file] = env.spreadsheetApp.__files
+    file
+      .getSheetByName('Plan')
+      .getRange(1, 1, 1, 1)
+      .setValues([['Other']])
+    expect(run(env).reason).toBe('sheet-error')
+    expect(env.logText()).toContain('Could not read the plan')
+  })
+})
+
+describe('rules the other tests would not notice', () => {
+  test('a protected thread is not archived either', () => {
+    const env = setUp(
+      { shop: [mail(90, 'shop@example.com')] },
+      { properties: { ...LIVE_TRASH, PROTECTED_SENDERS: 'example.com' } }
+    )
+    run(env)
+    expect(env.mailbox.labelsOf('shop')).toContain('Retention/Archive-60-Days')
+    expect(env.mailbox.labelsOf('shop')).toContain('INBOX')
+  })
+
+  test('nothing is trashed while one label search is not finished', () => {
+    const env = setUp(
+      { old: [mail(90)], other: [mail(1, 'x@example.com')] },
+      { properties: LIVE_TRASH }
+    )
+    const { search } = env.mailbox.gmailApp
+    const original = search.getMockImplementation()
+    // Gmail still lists threads that were labelled a moment ago.
+    search.mockImplementation((query, offset, size) =>
+      query.includes('clinic@')
+        ? Array(size).fill(original('from:x@example.com', 0, 1)[0])
+        : original(query, offset, size)
+    )
+    run(env)
+    expect(env.mailbox.labelsOf('old')).toEqual(
+      expect.arrayContaining(['Retention/30-Days', NEWS])
+    )
+    expect(env.mailbox.labelsOf('old')).not.toContain('TRASH')
+  })
+
+  test('Retention/Permanent on one message keeps the whole thread', () => {
+    const env = setUp(
+      { t: [tagged(90), mail(80, 'x@example.com', ['P1'])] },
+      {
+        labels: { ...TAGGED, P1: 'Retention/Permanent' },
+        properties: LIVE_TRASH,
+      }
+    )
+    run(env)
+    expect(env.mailbox.labelsOf('t')).not.toContain('TRASH')
+  })
+
+  test('a pause stops an existing install between two threads', () => {
+    const env = setUp(
+      { a: [tagged(50)], b: [tagged(60)] },
+      {
+        labels: { ...TAGGED },
+        hasSheetFile: false,
+        properties: {
+          SAFETY_DEFAULTS: 'legacy',
+          PROTECTED_SENDERS: 'mum@example.com',
+        },
+      }
+    )
+    const { moveThreadsToTrash } = env.mailbox.gmailApp
+    const original = moveThreadsToTrash.getMockImplementation()
+    moveThreadsToTrash.mockImplementationOnce((list) => {
+      original(list)
+      env.script.setProperty('SAFETY_PAUSED', '[]')
+    })
+    run(env)
+    expect(moveThreadsToTrash).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('label names as Gmail searches them', () => {
+  test.each([
+    ["Mom's & Dad's", "Mom's---Dad's"],
+    ['Work: now', 'Work:-now'],
+    ['One+two [x]', 'One+two-[x]'],
+  ])('%s is found, so a finished thread is left out', (name, term) => {
+    const rules = {
+      ...RULES,
+      classificationRules: [
+        { ...RULES.classificationRules[0], taxonomyLabel: name },
+      ],
+    }
+    const env = setUp(
+      { done: [mail(1, undefined, ['INBOX', 'T1'])] },
+      { rules, labels: { T1: name }, properties: LIVE }
+    )
+    run(env)
+    const query = env.mailbox.gmailApp.search.mock.calls[0][0]
+    expect(query).toContain(`-label:${term}`)
+    expect(env.mailbox.gmailApp.search(query, 0, 9)).toEqual([])
+  })
+
+  test('a rule with a quoted label name still acts', () => {
+    const rules = {
+      classificationRules: [],
+      executionRules: [
+        {
+          tag: 'Old News',
+          action: 'trash',
+          query: 'label:"Old News" older_than:30d -label:"Keep this"',
+        },
+      ],
+    }
+    const env = setUp(
+      {
+        old: [mail(90, undefined, ['INBOX', 'T1'])],
+        kept: [
+          mail(90, undefined, ['INBOX', 'T1']),
+          mail(80, undefined, ['T2']),
+        ],
+      },
+      {
+        rules,
+        labels: { T1: 'Old News', T2: 'Keep this' },
+        properties: LIVE_TRASH,
+      }
+    )
+    run(env)
+    expect(env.mailbox.labelsOf('old')).toContain('TRASH')
+    expect(env.mailbox.labelsOf('kept')).not.toContain('TRASH')
   })
 })

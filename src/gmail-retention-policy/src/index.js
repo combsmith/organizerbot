@@ -125,6 +125,10 @@ const retentionRecordedPageSize = 25
 const retentionLegacyActionsPerRule = 50
 const retentionItemsPerRun = 250
 const retentionItemsPerDay = 2000
+// Their IDs are saved in a Script Property, which holds 9 KB.
+const retentionUnlabelledLimit = 200
+// How far a saved position may have moved and still be found again.
+const retentionResumeWindow = 50
 // Apps Script stops a run after 6 minutes.
 const retentionTimeLimitMs = 4 * 60 * 1000
 
@@ -221,10 +225,11 @@ function retentionCutoff(rule, now) {
 
 /**
  * A label name as a search term. In quotes, Gmail finds no label whose name has
- * brackets or a comma. It does find the name with a hyphen for each of those.
+ * brackets or a comma. Without quotes it does, with a hyphen for each space,
+ * bracket, "&" and "|". Other punctuation must stay as it is.
  */
 function retentionLabelTerm(name) {
-  return String(name).replace(/[^\p{L}\p{N}_/.-]/gu, '-')
+  return String(name).replace(/[\s"&(){}|]/g, '-')
 }
 
 /** Gmail treats these spellings of a label name as equal. */
@@ -236,7 +241,7 @@ function retentionSameLabel(a, b) {
 
 /** The conditions of a search as { not, operator, value }, or null if it has OR. */
 function retentionSearchTerms(query) {
-  const words = String(query).match(/"[^"]*"|[^\s"]+/g) || []
+  const words = String(query).match(/(?:[^\s"]|"[^"]*")+/g) || []
   if (words.some((word) => /[(){}|]|^or$/i.test(word))) return null
   return words.map((word) => {
     const match = /^(-?)([a-z_]+):"?([^"]*)"?$/i.exec(word)
@@ -484,16 +489,19 @@ function retentionMustStop(ctx) {
 /**
  * Goes through the results of several searches, a page of each in turn, so that
  * a long one does not keep the others waiting. `handlePage(search, threads)`
- * returns how many of the threads the search would still find. The position
- * moves past only those, and is kept for the next run if this one ends early.
+ * returns the threads the search would still find. The position moves past only
+ * those, and is kept for the next run if this one ends early.
  * Returns whether every search was followed to its end.
  */
 function retentionScan(ctx, searches, handlePage) {
-  const { offsets } = ctx.cursor
+  const { offsets, unlabelled, lastKept } = ctx.cursor
   const seen = new Map(searches.map(({ key }) => [key, new Set()]))
   const actionsLeft = new Map(
     searches.map(({ key }) => [key, ctx.actionsPerRule])
   )
+  for (const search of searches) {
+    if (search.tagRule && !ctx.settings.dryRun) retentionResume(ctx, search)
+  }
   let open = searches
   let isComplete = true
   while (open.length > 0) {
@@ -505,6 +513,8 @@ function retentionScan(ctx, searches, handlePage) {
       if (retentionMustStop(ctx)) return false
       const { key } = search
       const size = Math.min(pageSize, actionsLeft.get(key))
+      // A search that starts from the top finds its failed threads again.
+      if (offsets[key] === undefined) delete unlabelled[key]
       const offset = offsets[key] || 0
       const page = ctx.gmailApp.search(search.query, offset, size)
       const threads = page.filter(
@@ -514,10 +524,11 @@ function retentionScan(ctx, searches, handlePage) {
       threads.sort((a, b) => b.getLastMessageDate() - a.getLastMessageDate())
       ctx.budget -= threads.length
       ctx.looked += threads.length
-      const kept = threads.length > 0 ? handlePage(search, threads) : 0
+      const kept = threads.length > 0 ? handlePage(search, threads) : []
       if (ctx.stopped) return false
-      offsets[key] = offset + kept
-      actionsLeft.set(key, actionsLeft.get(key) - threads.length + kept)
+      offsets[key] = offset + kept.length
+      if (kept.length > 0) lastKept[key] = kept[kept.length - 1].getId()
+      actionsLeft.set(key, actionsLeft.get(key) - threads.length + kept.length)
       if (page.length < size) {
         delete offsets[key]
       } else if (threads.length === 0 || actionsLeft.get(key) <= 0) {
@@ -530,6 +541,22 @@ function retentionScan(ctx, searches, handlePage) {
     open = unfinished
   }
   return isComplete
+}
+
+/**
+ * Finds the saved position of a label search again. If the owner deleted mail in
+ * front of it, the same number would skip threads that no run has looked at, and
+ * they could be trashed without the label of a Permanent rule.
+ */
+function retentionResume(ctx, { key, query }) {
+  const { offsets, lastKept } = ctx.cursor
+  if (!offsets[key]) return
+  const start = Math.max(0, offsets[key] - retentionResumeWindow)
+  const index = ctx.gmailApp
+    .search(query, start, 2 * retentionResumeWindow)
+    .findIndex((thread) => thread.getId() === lastKept[key])
+  if (index === -1) delete offsets[key]
+  else offsets[key] = start + index + 1
 }
 
 function retentionTagSearches(config) {
@@ -572,45 +599,87 @@ function retentionHeldMessages(ctx, threads) {
   return held
 }
 
+/** The rules a thread matched, as Plan keeps them: 'c0,e2' for two of them. */
+function retentionRuleKeys({ config }, { tagRules, foundRules }) {
+  return [
+    ...tagRules.map((rule) => 'c' + config.classificationRules.indexOf(rule)),
+    ...foundRules.map((rule) => 'e' + config.executionRules.indexOf(rule)),
+  ].join(',')
+}
+
+/** The rules that earlier previews found for a thread. */
+function retentionPlannedRules({ config, planned }, id) {
+  const fingerprint = (planned && planned.get(id)) || ''
+  const keys = fingerprint.split(':').pop().split(',')
+  const find = (rules, letter) =>
+    rules.filter((_rule, i) => keys.includes(letter + i))
+  return {
+    tagRules: find(config.classificationRules, 'c'),
+    foundRules: find(config.executionRules, 'e'),
+  }
+}
+
+/** The threads that a classification rule found but could not label. */
+function retentionUnlabelled(ctx) {
+  return new Set(Object.values(ctx.cursor.unlabelled).flat())
+}
+
+/** Remembers such threads, as the missing label may be the one that keeps them. */
+function retentionNoteUnlabelled(ctx, { key }, ids) {
+  const { unlabelled } = ctx.cursor
+  const own = unlabelled[key] || []
+  delete unlabelled[key]
+  const room = retentionUnlabelledLimit + 1 - retentionUnlabelled(ctx).size
+  unlabelled[key] = [...new Set([...own, ...ids])].slice(0, Math.max(0, room))
+}
+
 /** Turns a page of results into candidates, each with its decision. */
 function retentionDecidePage(ctx, search, threads) {
   const held =
     search.isHeld && ctx.run && !ctx.settings.trashEnabled
       ? retentionHeldMessages(ctx, threads)
       : new Map()
+  const unlabelled = search.tagRule ? new Set() : retentionUnlabelled(ctx)
+  const withRule = (rules, rule) =>
+    rule ? [...new Set([...rules, rule])] : rules
   return threads.map((thread) => {
     const id = thread.getId()
     // A preview remembers what earlier searches found, to show the sum of it.
-    const known = ctx.candidates.get(id) || { tagRules: [], foundRules: [] }
+    const known = ctx.candidates.get(id) || retentionPlannedRules(ctx, id)
     const candidate = {
       thread,
-      tagRules: search.tagRule
-        ? [...known.tagRules, search.tagRule]
-        : known.tagRules,
-      foundRules: search.rule
-        ? [...known.foundRules, search.rule]
-        : known.foundRules,
+      tagRules: withRule(known.tagRules, search.tagRule),
+      foundRules: withRule(known.foundRules, search.rule),
       isHeld: search.isHeld || known.isHeld,
       heldMessages: held.get(id) || known.heldMessages,
     }
     if (ctx.settings.dryRun) ctx.candidates.set(id, candidate)
+    if (unlabelled.has(id)) {
+      const reason = 'It could not get all its labels yet'
+      return { id, candidate, decision: { edit: {}, action: 'None', reason } }
+    }
     try {
       return { id, candidate, decision: retentionDecide(ctx, candidate) }
     } catch (error) {
       const reason = 'The thread cannot be read: ' + safetyErrorText(error)
       ctx.logger.log('[retention] Left ' + id + ' alone. ' + reason)
-      return { id, candidate, decision: { edit: {}, action: 'None', reason } }
+      const decision = { edit: {}, action: 'None', reason }
+      return { id, candidate, decision, isUnread: true }
     }
   })
 }
 
 function retentionPlanPage(ctx, search, threads) {
   const items = retentionDecidePage(ctx, search, threads).map(
-    ({ id, decision }) => ({
+    ({ id, candidate, decision }) => ({
       type: 'thread',
       id,
       ...decision,
-      fingerprint: id + ':' + retentionNewestId(ctx.candidates.get(id).thread),
+      fingerprint: [
+        id,
+        retentionNewestId(candidate.thread),
+        retentionRuleKeys(ctx, candidate),
+      ].join(':'),
       rulesHash: ctx.cursor.rules,
     })
   )
@@ -619,7 +688,7 @@ function retentionPlanPage(ctx, search, threads) {
     ctx.failure = 'sheet-error'
   }
   // A preview changes nothing, so the search finds all of them again.
-  return threads.length
+  return threads
 }
 
 /** The ID of the last message, or '' if the thread cannot be read. */
@@ -649,7 +718,8 @@ function retentionApplyUnrecorded(ctx, items) {
 }
 
 function retentionChangePage(ctx, search, threads) {
-  const items = retentionDecidePage(ctx, search, threads)
+  const decided = retentionDecidePage(ctx, search, threads)
+  const items = decided
     .filter(({ decision }) => Object.keys(decision.edit).length > 0)
     .map(({ id, candidate, decision }) => ({
       type: 'thread',
@@ -667,14 +737,25 @@ function retentionChangePage(ctx, search, threads) {
     if (edit.addLabels) return true
     return /\b(in|is):inbox\b/i.test(search.query)
   }
-  const gone = items.filter(isGone).length
+  const gone = new Set(items.filter(isGone).map(({ id }) => id))
+  if (search.tagRule) {
+    const missed = [
+      ...decided.filter(({ isUnread }) => isUnread),
+      ...results.filter(({ status }) => status !== 'done'),
+    ]
+    retentionNoteUnlabelled(
+      ctx,
+      search,
+      missed.map(({ id }) => id)
+    )
+  }
   const done = results.filter(({ status }) => status === 'done').length
   if (done > 0) {
     ctx.logger.log(
       '[retention] Changed ' + done + ' threads for: ' + search.query
     )
   }
-  return threads.length - gone
+  return threads.filter((thread) => !gone.has(thread.getId()))
 }
 
 // --- Daily caps and the saved position -------------------------------------
@@ -738,13 +819,14 @@ function retentionReadCursor(install, rules) {
     install.services.PropertiesService.getScriptProperties().getProperty(
       'SAFETY_DRY_RUN_CURSOR'
     )
+  const fresh = { rules, offsets: {}, lastKept: {}, unlabelled: {} }
   try {
     const cursor = JSON.parse(saved)[retentionEntryPoint]
-    if (cursor.rules === rules) return cursor
+    if (cursor.rules === rules) return { ...fresh, ...cursor }
   } catch {
     // None yet, or not readable: start from the top.
   }
-  return { rules, offsets: {} }
+  return fresh
 }
 
 // --- Runs ------------------------------------------------------------------
@@ -787,6 +869,11 @@ function retentionProcess(ctx) {
           'refresh the ones a rule still finds.'
       )
     }
+    ctx.planned = safetyReadFingerprints(ctx.run, ctx.cursor.rules)
+    if (!ctx.planned) {
+      ctx.failure = 'sheet-error'
+      return
+    }
     const all = [...tagSearches, ...retentionActionSearches(ctx)]
     retentionScan(ctx, all, (...page) => retentionPlanPage(ctx, ...page))
     return
@@ -796,6 +883,17 @@ function retentionProcess(ctx) {
     // Another rule may still mark a thread as permanent, so nothing is archived
     // or trashed until every new thread has its labels.
     if (!retentionScan(ctx, tagSearches, change)) return
+    const { size } = retentionUnlabelled(ctx)
+    if (size > 0) {
+      const isTooMany = size > retentionUnlabelledLimit
+      ctx.logger.log(
+        '[retention] Some threads could not get all labels. Until they have ' +
+          'them, ' +
+          (isTooMany ? 'nothing is' : 'they are not') +
+          ' archived or trashed. The next runs try again.'
+      )
+      if (isTooMany) return
+    }
   } else {
     ctx.classify(ctx.config.classificationRules)
   }
@@ -846,6 +944,7 @@ function retentionRunSafely(project, install, { mode, settings }) {
     actionsPerRule: isSafe ? Infinity : retentionLegacyActionsPerRule,
     cursor: retentionReadCursor(install, retentionRulesHash(config, settings)),
     candidates: new Map(),
+    planned: null,
     unreadableRules: new Set(),
     run: null,
     stopped: null,
