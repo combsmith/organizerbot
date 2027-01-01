@@ -271,11 +271,47 @@ function createCalendar(id = 'primary', name = id) {
   }
 }
 
+// What a cell holds after setValues: text that looks like a formula is run, and
+// text that looks like a number becomes one unless the cell is plain text.
+function toCellValue(value, isPlainText) {
+  if (typeof value !== 'string') return value
+  if (value.startsWith('=')) return '#ERROR!'
+  return !isPlainText && /^\d+(\.\d+)?(e\d+)?$/i.test(value)
+    ? Number(value)
+    : value
+}
+
 function createSheet(name = 'Sheet1') {
   const headers = []
   const rows = []
+  const plainTextRows = new Set()
+  let maxRows = 1000
+  let maxColumns = 26
+  let frozenRows = 0
   return {
     getName: () => name,
+    setName: (newName) => {
+      name = newName
+    },
+    getMaxRows: () => maxRows,
+    getMaxColumns: () => maxColumns,
+    setFrozenRows: (count) => {
+      frozenRows = count
+    },
+    insertRowsAfter: (_row, count) => {
+      maxRows += count
+    },
+    deleteColumns: (_column, count) => {
+      maxColumns -= count
+    },
+    deleteRows: (rowIndex, count) => {
+      if (maxRows - count <= frozenRows) {
+        throw new Error('It is not possible to delete all non-frozen rows')
+      }
+      rows.splice(rowIndex - 1 - (headers.length ? 1 : 0), count)
+      plainTextRows.clear()
+      maxRows -= count
+    },
     getDataRange: () => ({
       getValues: () =>
         headers.length
@@ -304,7 +340,25 @@ function createSheet(name = 'Sheet1') {
     },
     getRange: (row, col, numRows, numCols) => {
       const start = row - 1 - (headers.length ? 1 : 0)
-      return {
+      if (row + (numRows || 1) - 1 > maxRows) {
+        throw new Error('The coordinates are outside the sheet')
+      }
+      const range = {
+        getValues: () => {
+          const all = headers.length ? [headers, ...rows] : rows
+          return Array.from({ length: numRows }, (_r, r) =>
+            Array.from(
+              { length: numCols },
+              (_c, c) => all[row - 1 + r]?.[col - 1 + c] ?? ''
+            )
+          )
+        },
+        setNumberFormat: (format) => {
+          for (let r = 0; r < numRows; r++) {
+            if (format === '@') plainTextRows.add(row + r)
+          }
+          return range
+        },
         setValues: (vals) => {
           // Special case: if row is 1 and headers are empty, we're setting the header
           if (row === 1 && headers.length === 0) {
@@ -324,11 +378,15 @@ function createSheet(name = 'Sheet1') {
               const dest = start + r
               rows[dest] = rows[dest] || []
               for (let c = 0; c < vals[r].length; c++)
-                rows[dest][col - 1 + c] = vals[r][c]
+                rows[dest][col - 1 + c] = toCellValue(
+                  vals[r][c],
+                  plainTextRows.has(row + r)
+                )
             }
           }
         },
       }
+      return range
     },
     deleteRow: (rowIndex) => {
       const idx = rowIndex - 1 - (headers.length ? 1 : 0)
@@ -346,31 +404,152 @@ function createSheet(name = 'Sheet1') {
   }
 }
 
-function createSpreadsheet(id = 'ss1') {
-  const sheets = new Map()
+/**
+ * `createsMissing: false` makes getSheetByName return null for an unknown name,
+ * as Google Sheets does. By default the mock creates the tab.
+ */
+function createSpreadsheet(id = 'ss1', { createsMissing = true } = {}) {
   // Always have a default first sheet
   const firstSheet = createSheet('Sheet1')
-  sheets.set('Sheet1', firstSheet)
+  let sheets = [firstSheet]
+  const find = (name) => sheets.find((s) => s.getName() === name) || null
+  const insertSheet = (name) => {
+    const existing = find(name)
+    if (existing) return existing
+    const sheet = createSheet(name)
+    sheets.push(sheet)
+    return sheet
+  }
 
   return {
     id,
-    getSheetByName: (name) => {
-      if (!sheets.has(name)) {
-        sheets.set(name, createSheet(name))
-      }
-      return sheets.get(name)
+    getId: () => id,
+    getSheetByName: createsMissing ? insertSheet : find,
+    insertSheet,
+    deleteSheet: (sheet) => {
+      if (sheets.length === 1) throw new Error('Cannot delete the only sheet')
+      sheets = sheets.filter((s) => s !== sheet)
     },
-    insertSheet: (name) => {
-      if (sheets.has(name)) return sheets.get(name)
-      const sheet = createSheet(name)
-      sheets.set(name, sheet)
-      return sheet
-    },
-    getSheets: () => Array.from(sheets.values()),
+    getSheets: () => sheets.slice(),
     __reset: () => {
-      sheets.clear()
       firstSheet.__reset()
-      sheets.set('Sheet1', firstSheet)
+      sheets = [firstSheet]
+    },
+  }
+}
+
+/** SpreadsheetApp that creates real files and can be made to fail. */
+function createSpreadsheetApp() {
+  const files = []
+  return {
+    __files: files,
+    create: (name) => {
+      const id = `sheet_${files.length + 1}`
+      const file = createSpreadsheet(id, { createsMissing: false })
+      files.push(Object.assign(file, { name }))
+      return file
+    },
+    openById: (id) => {
+      const file = files.find((f) => f.getId() === id)
+      if (!file) throw new Error('Requested entity was not found.')
+      return file
+    },
+    flush: jest.fn(),
+  }
+}
+
+/**
+ * Gmail advanced service (v1). `threads` maps a thread ID to its messages,
+ * [{ id, labelIds, from, subject }]; `labels` maps user label IDs to names.
+ */
+function createGmailService({ threads = {}, labels = {} } = {}) {
+  const notFound = () => new Error('Requested entity was not found.')
+  const findMessage = (id) => {
+    const message = Object.values(threads)
+      .flat()
+      .find((m) => m.id === id)
+    if (!message) throw notFound()
+    return message
+  }
+  const modify = (id, add = [], remove = []) => {
+    const message = findMessage(id)
+    message.labelIds = [
+      ...message.labelIds.filter(
+        (l) => !remove.includes(l) && !add.includes(l)
+      ),
+      ...add,
+    ]
+  }
+  return {
+    __threads: threads,
+    __labels: labels,
+    __modifyThread: (id, add, remove) =>
+      threads[id].forEach((m) => modify(m.id, add, remove)),
+    Users: {
+      Labels: {
+        list: jest.fn(() => ({
+          labels: [
+            { id: 'INBOX', name: 'INBOX', type: 'system' },
+            ...Object.entries(labels).map(([id, name]) => ({
+              id,
+              name,
+              type: 'user',
+            })),
+          ],
+        })),
+      },
+      Threads: {
+        get: jest.fn((_user, id) => {
+          if (!threads[id]) throw notFound()
+          return {
+            id,
+            messages: threads[id].map((m) => ({
+              id: m.id,
+              labelIds: m.labelIds.slice(),
+              payload: {
+                headers: [
+                  { name: 'From', value: m.from },
+                  { name: 'Subject', value: m.subject },
+                ],
+              },
+            })),
+          }
+        }),
+      },
+      Messages: {
+        untrash: jest.fn((_user, id) => modify(id, [], ['TRASH'])),
+        batchModify: jest.fn(({ ids, addLabelIds, removeLabelIds }) =>
+          ids.forEach((id) => modify(id, addLabelIds, removeLabelIds))
+        ),
+      },
+    },
+  }
+}
+
+/** Drive advanced service (v3). `files` maps a file ID to its metadata. */
+function createDriveService(files = {}) {
+  const find = (id) => {
+    if (!files[id]) throw new Error(`File not found: ${id}.`)
+    return files[id]
+  }
+  return {
+    __files: files,
+    Files: {
+      get: jest.fn((id) => structuredClone({ id, ...find(id) })),
+      update: jest.fn((body, id, _blob, options = {}) => {
+        const { properties = {}, ...rest } = body
+        const file = Object.assign(find(id), rest)
+        file.properties = { ...file.properties, ...properties }
+        for (const key of Object.keys(properties)) {
+          if (properties[key] === null) delete file.properties[key]
+        }
+        const split = (ids) => (ids ? ids.split(',') : [])
+        const removed = split(options.removeParents)
+        file.parents = [
+          ...(file.parents || []).filter((p) => !removed.includes(p)),
+          ...split(options.addParents),
+        ]
+      }),
     },
   }
 }
@@ -488,7 +667,9 @@ function createLockService() {
       available: true,
       held: false,
       waits: [],
+      releases: 0,
       onAcquire: null,
+      hasLock: () => lock.held,
       tryLock: (ms) => {
         lock.waits.push(ms)
         if (!lock.available) return false
@@ -498,6 +679,7 @@ function createLockService() {
       },
       releaseLock: () => {
         lock.held = false
+        lock.releases++
       },
     }
     return lock
@@ -586,4 +768,7 @@ module.exports = {
   createScriptApp,
   createLockService,
   createMailThread,
+  createSpreadsheetApp,
+  createGmailService,
+  createDriveService,
 }
