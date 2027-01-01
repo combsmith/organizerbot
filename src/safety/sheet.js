@@ -347,7 +347,10 @@ function safetyThreadState(labelLists, labels, newLabels) {
   const all = new Set(labelLists.flat())
   const isListed = (key) => labels.isOwn(key) || newLabels.includes(key)
   return {
-    labels: [...all].filter(isListed).map(labels.nameOf).sort(),
+    labels: [...all]
+      .filter(isListed)
+      .map((key) => labels.nameOf(key))
+      .sort((a, b) => a.localeCompare(b)),
     inInbox: all.has('INBOX'),
     inTrash: all.has('TRASH'),
     unread: all.has('UNREAD'),
@@ -933,7 +936,7 @@ function safetyUndoThread(context, entry, later) {
       getMessages: () => messages.map((m) => ({ getFrom: () => m.from })),
       getLabels: () =>
         [...new Set(messages.flatMap((m) => m.labelIds))]
-          .filter(labels.isOwn)
+          .filter((key) => labels.isOwn(key))
           .map((key) => ({ getName: () => labels.nameOf(key) })),
     }
     return safetyCheckThread(thread, settings).protected
