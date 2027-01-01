@@ -597,6 +597,14 @@ function safetyMakeEntry(run, context, item) {
   }
 }
 
+/** The state of an item as it is now, as saved in the Before cell. */
+function safetyMakeEntryState(run, item, entry) {
+  const describe =
+    item.type === 'thread' ? safetyDescribeThread : safetyDescribeFile
+  const state = describe(safetyItemContext(run.install), item).before
+  return JSON.stringify(state)
+}
+
 /** The row for an item without anything that has to be read from the account. */
 function safetyMakeBareEntry(run, item) {
   run.entryCount++
@@ -799,7 +807,7 @@ function safetyApplyGroup(run, items) {
   }
   run.isRecorded = true
 
-  for (const { item, result } of recorded) {
+  for (const { item, entry, result } of recorded) {
     let wasPaused = true
     try {
       wasPaused = safetyIsPaused(install)
@@ -809,6 +817,21 @@ function safetyApplyGroup(run, items) {
     }
     if (wasPaused) {
       skip(result, 'Not started, because the tool was paused')
+      continue
+    }
+    // The owner may have edited the item while earlier changes were made. Undo
+    // restores the recorded state, so it must still be the state right now.
+    try {
+      const current = safetyMakeEntryState(run, item, entry)
+      if (current !== entry.before) {
+        skip(
+          result,
+          'Not started, because it was changed since it was recorded'
+        )
+        continue
+      }
+    } catch (error) {
+      skip(result, error)
       continue
     }
     try {
@@ -1176,8 +1199,14 @@ function safetyUndoEntries(install, settings, spreadsheet, runId, deadline) {
     .reverse()
   const result = { ok: true, reason: null, undone: 0, notUndone: 0, left: 0 }
   for (const group of safetyInGroups(open)) {
-    const handled = []
+    let handled = []
     for (const entry of group) {
+      // Save what is done before the older change to the same item is reversed,
+      // or a failed save would make a retry see the owner's edit in our own.
+      if (handled.some((done) => done.id === entry.id)) {
+        safetySaveStatuses(install, spreadsheet, handled)
+        handled = []
+      }
       if (Date.now() > deadline) {
         result.ok = false
         result.reason = 'out-of-time'
@@ -1239,8 +1268,14 @@ function safetyUndoRun(install, runId) {
     if (!paused.ok) return stop(paused.reason)
 
     let result = null
+    let wasResumed = false
     const lock = LockService.getScriptLock()
     const locked = safetyWithLock(lock, safetyScriptLockWaitMs, () => {
+      // resumeAll() may have finished while this waited for the lock.
+      if (!safetyIsPaused(install)) {
+        wasResumed = true
+        return
+      }
       result = safetyUndoEntries(
         install,
         started.settings,
@@ -1255,6 +1290,13 @@ function safetyUndoRun(install, runId) {
           'paused. Please run undoRun() again in a few minutes.'
       )
       return stop('locked')
+    }
+    if (wasResumed) {
+      Logger.log(
+        '[safety] Nothing was undone because resumeAll() ran meanwhile. Please ' +
+          'run undoRun() again.'
+      )
+      return stop('resumed')
     }
     Logger.log(
       '[safety] Undo of ' +

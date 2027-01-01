@@ -617,6 +617,67 @@ describe('recording before changing', () => {
     expect(rowsOf(install, 'Journal')).toEqual([])
   })
 
+  test('skips an item the owner changed after it was recorded', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    install.services.Drive.__files.f2 = {
+      name: 'b.pdf',
+      parents: ['folderA'],
+      trashed: false,
+      description: '',
+      properties: {},
+    }
+    const first = fileChange(install, { name: 'one.pdf' })
+    const apply = first.apply
+    first.apply = () => {
+      apply()
+      // The owner moves the second file while the first change is made.
+      install.services.Drive.__files.f2.parents = ['folderB']
+    }
+    const second = {
+      ...fileChange(install, { name: 'two.pdf' }, 'f2'),
+      apply: jest.fn(),
+    }
+    const results = sheet.safetyApplyChanges(run, [first, second])
+    expect(results.map((r) => r.status)).toEqual(['done', 'skipped'])
+    expect(second.apply).not.toHaveBeenCalled()
+    expect(rowsOf(install, 'Journal')[1]).toMatchObject({
+      Status: 'undone',
+      Note: 'Not started, because it was changed since it was recorded',
+    })
+  })
+
+  test('undo saves a newer entry before it reverses an older one', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    sheet.safetyApplyChanges(run, [
+      fileChange(install, { name: 'b.pdf' }),
+      fileChange(install, { name: 'c.pdf' }),
+    ])
+    sheet.safetyCloseRun(run)
+    install.services.PropertiesService.getScriptProperties().deleteProperty(
+      'SAFETY_PAUSED'
+    )
+    const update = install.services.Drive.Files.update
+    const original = update.getMockImplementation()
+    update.mockImplementationOnce((...args) => {
+      original(...args)
+      install.userLock.available = false
+    })
+    expect(undo(install, run.id)).toMatchObject({
+      ok: false,
+      reason: 'sheet-error',
+    })
+    expect(install.services.Drive.__files.f1.name).toBe('b.pdf')
+    expect(rowsOf(install, 'Journal').map((r) => r.Status)).toEqual([
+      'done',
+      'done',
+    ])
+    install.userLock.available = true
+    expect(undo(install, run.id)).toMatchObject({ ok: true, undone: 2 })
+    expect(install.services.Drive.__files.f1.name).toBe('scan.pdf')
+  })
+
   test('undo reports a label the run created that was renamed since', () => {
     const install = classifier()
     const change = threadChange(install, 't1', { addLabels: ['New label'] }, [
@@ -1125,6 +1186,23 @@ describe('starting an undo', () => {
     const { runId } = liveRun(install, archive(install))
     install.scriptLock.available = false
     expect(undo(install, runId)).toMatchObject({ ok: false, reason: 'locked' })
+    expect(labelIds(install, 't1')[0]).not.toContain('INBOX')
+    expect(rowsOf(install, 'Journal')[0].Status).toBe('done')
+  })
+
+  test('changes nothing if resumeAll ran while it waited for the lock', () => {
+    const install = classifier()
+    const { runId } = liveRun(install, archive(install))
+    install.scriptLock.onAcquire = () => {
+      install.scriptLock.onAcquire = null
+      install.services.PropertiesService.getScriptProperties().deleteProperty(
+        'SAFETY_PAUSED'
+      )
+    }
+    expect(sheet.safetyUndoRun(install, runId)).toMatchObject({
+      ok: false,
+      reason: 'resumed',
+    })
     expect(labelIds(install, 't1')[0]).not.toContain('INBOX')
     expect(rowsOf(install, 'Journal')[0].Status).toBe('done')
   })
