@@ -1122,6 +1122,14 @@ function safetyLogRecentRuns(install, spreadsheet) {
 function safetyUndoEntries(install, settings, spreadsheet, runId, deadline) {
   const context = { ...safetyItemContext(install), settings }
   const entries = safetyReadJournal(spreadsheet, runId)
+  // Index entries by id once, so finding later entries is not a scan per item.
+  const position = new Map()
+  const byId = new Map()
+  entries.forEach((entry, index) => {
+    position.set(entry, index)
+    if (!byId.has(entry.id)) byId.set(entry.id, [])
+    byId.get(entry.id).push(entry)
+  })
   const open = entries
     .filter((entry) => entry.runId === runId && safetyIsActive(entry))
     .reverse()
@@ -1134,9 +1142,10 @@ function safetyUndoEntries(install, settings, spreadsheet, runId, deadline) {
         result.reason = 'out-of-time'
         break
       }
-      const later = entries
-        .slice(entries.indexOf(entry) + 1)
-        .filter((other) => other.id === entry.id && safetyIsActive(other))
+      const later = (byId.get(entry.id) || []).filter(
+        (other) =>
+          position.get(other) > position.get(entry) && safetyIsActive(other)
+      )
       safetyUndoEntry(context, entry, later)
       handled.push(entry)
     }
