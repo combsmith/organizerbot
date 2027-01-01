@@ -7913,6 +7913,10 @@ function threadMessageIds_(thread) {
     .map((message) => message.getId())
 }
 
+function sameIds_(a, b) {
+  return a.length === b.length && a.every((id, i) => id === b[i])
+}
+
 function runProperties_(run) {
   return run.install.services.PropertiesService.getScriptProperties()
 }
@@ -8262,7 +8266,8 @@ function threadFingerprint_(thread, config, variant) {
 
 /** In how many runs a thread has failed, as its Note says. */
 function previewAttempts_(known, fingerprint) {
-  if (!known || known.status !== 'failed') return 0
+  // A settings change marks a failed row 'out of date', but keeps its count.
+  if (!known || !['failed', 'out of date'].includes(known.status)) return 0
   if (known.fingerprint && known.fingerprint !== fingerprint) return 0
   const match = /^Attempt (\d+) of/.exec(known.note)
   return match ? Number(match[1]) : 0
@@ -8289,7 +8294,24 @@ function mayPreviewThread_(thread, config, variant) {
     known,
     threadFingerprint_(thread, config, variant)
   )
-  return attempts < CLASSIFIER_LIMITS_.attempts
+  if (attempts >= CLASSIFIER_LIMITS_.attempts) {
+    if (known.status === 'out of date') {
+      // Write it back as failed, so that it is not left out of date.
+      planItem_(run, {
+        type: 'thread',
+        id: threadIdOf_(thread),
+        edit: {},
+        action: '',
+        reason: 'Not classified',
+        status: 'failed',
+        note: known.note,
+        fingerprint: known.fingerprint,
+        aiResult: known.aiResult,
+      })
+    }
+    return false
+  }
+  return true
 }
 
 /** The answer an earlier dry run got for an unchanged thread, or null. */
@@ -8355,10 +8377,15 @@ function planUnclassified_(thread, config, variant, wasSent) {
       aiResult: '',
     })
   } else if (run.refreshing.has(id)) {
+    const known = run.plan.items.get(id)
+    const failed =
+      previewAttempts_(known, threadFingerprint_(thread, config, variant)) > 0
     planItem_(run, {
       ...item,
       reason: 'A later dry run classifies it again',
-      fingerprint: '',
+      // Keep the attempt count of a thread that has not changed.
+      ...(failed ? { status: 'failed', note: known.note } : {}),
+      fingerprint: failed ? known.fingerprint : '',
       aiResult: '',
     })
   } else {
@@ -8698,6 +8725,10 @@ function openThreadChanges_(thread, config, services) {
     },
     /** What the journal and Plan record, and how to do it. */
     toItem: function () {
+      const recordedIds =
+        typeof thread.getMessages === 'function'
+          ? threadMessageIds_(thread)
+          : null
       const edit = {}
       for (const { edit: part } of steps.values()) {
         for (const [key, value] of Object.entries(part)) {
@@ -8716,6 +8747,15 @@ function openThreadChanges_(thread, config, services) {
         skipUnchanged: !isHold,
         apply: function () {
           if (typeof thread.refresh === 'function') thread.refresh()
+          // Thread-wide changes would also touch a message that is not recorded.
+          if (
+            recordedIds &&
+            !sameIds_(recordedIds, threadMessageIds_(thread))
+          ) {
+            throw new Error(
+              'A new message arrived since the change was recorded'
+            )
+          }
           // Mail may have arrived while the change was recorded.
           const late = placeAction ? refusalOf(placeAction) : null
           if (late) throw new Error('No ' + placeAction + ': ' + late)

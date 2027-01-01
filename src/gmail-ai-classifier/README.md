@@ -175,10 +175,10 @@ A preview run sends mail details to Gemini, as [described above](#what-is-sent-t
 
 While `TRASH_ENABLED` is `false`, a thread that would be trashed gets the label `OrganizerBot/Review (classifier)` and stays where it is. Later runs skip it. To decide:
 
-- Keep it: remove the label. The thread is marked `Processed`, so the normal search does not pick it up again.
+- Keep it: remove the label. For a thread held by the main run, the thread is marked `Processed`, so the normal search does not pick it up again. The weekly purge does not mark `Processed`, so removing the label from a purge-held thread does not stop the next purge from holding it again, or trashing it once `TRASH_ENABLED` is `true`. To keep such a thread, also star it, add its sender to `PROTECTED_SENDERS`, give it a label listed in `PROTECTED_LABELS`, or set `RETENTION_PURGE_ENABLED` to `false`.
 - Let the tool decide: set `TRASH_ENABLED` to `true`. Held threads are looked at again, and trashed or released.
 
-On a new or opted-in install, a newer message in the thread also ends the hold.
+On a new or opted-in install, a newer message in the thread also ends the hold, as long as the journal row of the hold still exists. Rows are pruned after 30 days. After that the thread stays held and is not classified again on its own, so remove the label by hand or set `TRASH_ENABLED` to `true` to have it looked at again.
 
 ### Undo
 
