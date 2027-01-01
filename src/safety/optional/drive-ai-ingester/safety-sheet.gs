@@ -747,9 +747,13 @@ function safetyMarkPlanOutOfDate(run, rulesHash) {
     return safetyWriteSheet(run.install, () => {
       safetyCheckTitles(tab, safetySheetTitles)
       const hashes = safetyReadCells(tab, safetySheetColumns.length, 1)
-      const rows = hashes.flatMap(([hash], i) =>
-        hash === rulesHash ? [] : [i + 2]
-      )
+      const statuses = safetyReadCells(tab, safetyStatusColumn, 1)
+      const rows = hashes.flatMap(([hash], i) => {
+        const status = statuses[i]?.[0]
+        return hash && hash !== rulesHash && status !== 'out of date'
+          ? [i + 2]
+          : []
+      })
       for (const block of safetyRowBlocks(rows)) {
         const values = block.map(() => ['out of date'])
         safetyWriteCells(tab, block[0], safetyStatusColumn, values)
