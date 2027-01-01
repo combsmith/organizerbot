@@ -320,7 +320,7 @@ describe('whole-thread age (AC 3)', () => {
   })
 
   test('reads dates, and an olderThan field first', () => {
-    const date = new Date(2020, 1, 3).getTime()
+    const date = Date.UTC(2020, 1, 3)
     expect(tool.retentionCutoff({ query: 'before:2020/2/3' }, AT).cutoff).toBe(
       date
     )

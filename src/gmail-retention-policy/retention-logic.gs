@@ -181,11 +181,7 @@ function retentionDate(text) {
   if (/^\d{9,}$/.test(text)) return Number(text) * 1000
   const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(text)
   if (!match) return null
-  return new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3])
-  ).getTime()
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
 }
 
 /**
