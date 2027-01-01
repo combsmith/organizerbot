@@ -6,6 +6,8 @@ Read [What it changes](#what-it-changes) before you turn on the triggers: the sc
 
 **New or existing install?** A new install gets cautious defaults: it looks only at new mail, installs no purge and keeps every `Retention/` label. An install from before these settings keeps working as it did, unless its owner [opts in](#updating-and-opting-in). The script works out which one it is on its first run and saves the answer in the Script Property `SAFETY_DEFAULTS` (`safe` or `legacy`). The rules are in [ADR 0002](../../docs/adr/0002-adoption-safety-contract.md).
 
+> **Warning: `DRY_RUN`, `SAFETY_PAUSED` and `TRASH_ENABLED` do not stop the 5-minute run yet.** `DRY_RUN`, `TRASH_ENABLED`, `PROTECTED_SENDERS` and `PROTECTED_LABELS` apply only to the weekly purge so far, and `SAFETY_PAUSED` is not followed yet either. With `DRY_RUN=true` the 5-minute run and the manual sweeps still label, archive and trash mail ([#802](https://github.com/combsmith/organizerbot/issues/802)).
+
 > **Warning: on a new install, always use `setupFiveMinuteTrigger()` to create the triggers.** If you add a trigger by hand in the Apps Script editor before any function has run, the script takes the project for an existing install. It then works through your whole inbox, and `setupFiveMinuteTrigger()` also installs the weekly purge, switched on.
 
 ---
@@ -124,7 +126,7 @@ These are Script Properties. `true` and `false` ignore case. A value that is not
 | `RETENTION_PURGE_ENABLED` | `true`, `false`                    | `false`     | `true`                                   | When `false`, the purge does nothing, even if you run it by hand or an old trigger starts it.                                             |
 | `SAFETY_DEFAULTS`         | `safe`, `legacy`                   | `safe`      | `legacy`                                 | Which defaults apply. The script saves it. If it holds anything else, every run stops and logs why. `stopAllTriggers()` still works then. |
 
-`DRY_RUN`, `TRASH_ENABLED`, `PROTECTED_SENDERS` and `PROTECTED_LABELS` apply **only to the weekly purge** so far. The 5-minute run and the manual sweeps do not follow them yet, so on a new install those still label, archive and trash the mail in their scope ([#802](https://github.com/combsmith/organizerbot/issues/802)).
+`DRY_RUN`, `TRASH_ENABLED`, `PROTECTED_SENDERS` and `PROTECTED_LABELS` apply **only to the weekly purge** so far. See the warning at the top of this README.
 
 **Scope presets**
 
@@ -132,7 +134,7 @@ These are Script Properties. `true` and `false` ignore case. A value that is not
 - `test-label`: only threads that carry `SCOPE_TEST_LABEL`. Use it to try the script on a few threads you pick.
 - `custom`: your own `UNPROCESSED_QUERY`, exactly as you wrote it. Without one, nothing is processed.
 
-A preset wins over `UNPROCESSED_QUERY`, and the log says when the query is ignored. The preset also limits `sweepAllUnreadInboxEmails()` and `runMissedEmailsSweep()`. It does not limit a search you pass to a function yourself, the purge, or the attachment audit and backfill.
+A preset wins over `UNPROCESSED_QUERY`, and the log says when the query is ignored. The preset also limits `sweepAllUnreadInboxEmails()` and `runMissedEmailsSweep()`. It also limits `runRealignmentAudit()` and the attachment audit and backfill when you give them no search of your own. It does not limit a search you pass to a function yourself, or the purge.
 
 ### The weekly purge
 
@@ -148,21 +150,20 @@ To stop it, set `RETENTION_PURGE_ENABLED` to `false`.
 
 **Updating.** Do this in order, because the contract check exists only in the new code. While older code is installed, a trigger that fires ignores the new scope and purge settings. It can classify mail outside your configured scope or run an existing purge.
 
-1. Write down which triggers the project has, then run `stopAllTriggers()` to remove them.
-2. Wait for any run that is still in progress to finish (check **Executions** in the Apps Script editor).
-3. Replace `code.gs`, `config.gs`, `gitHubSync.gs` and `safety.gs` together, and check that all four are the new versions. A mixed set may stop runs with `[contract-mismatch]`, but do not rely on that.
-4. Restore only the triggers you want, with `setupFiveMinuteTrigger()` (and `setupWeeklyRetentionTrigger()` if you use the purge).
+1. If this is an existing install that has not opted in with `optIn()`, add the Script Property `SAFETY_DEFAULTS` with the value `legacy`. Without it, the script may take your install for a new one.
+2. Write down which triggers the project has, then run `stopAllTriggers()` to remove them.
+3. Wait for any run that is still in progress to finish (check **Executions** in the Apps Script editor).
+4. Replace `code.gs`, `config.gs`, `gitHubSync.gs` and `safety.gs` together, and check that all four are the new versions. A mixed set may stop runs with `[contract-mismatch]`, but do not rely on that.
+5. Restore only the triggers you want, with `setupFiveMinuteTrigger()` (and `setupWeeklyRetentionTrigger()` if you use the purge).
 
-If you only ever run the script by hand, set `SAFETY_DEFAULTS` to `legacy` **before** you update, or the script may take it for a new install.
-
-**Rolling back.** Older code ignores the scope and purge settings described here. Remove the triggers first, as in step 1, and leave them removed unless you accept the old behaviour: it works through your whole inbox and can run the purge.
+**Rolling back.** Older code ignores the scope and purge settings described here. Remove the triggers first, as in step 2, and leave them removed unless you accept the old behaviour: it works through your whole inbox and can run the purge.
 
 **Opting in.** Run `optIn()` once to give an existing install the new defaults. Settings you have already set keep their values:
 
 - An `UNPROCESSED_QUERY` keeps working, because `optIn()` sets `SCOPE_PRESET` to `custom`. Without one, only new mail is processed from then on.
 - An old purge trigger stays and does nothing, unless you had set `RETENTION_PURGE_ENABLED` to `true`. Then the purge still runs, but trashes nothing until `DRY_RUN` is `false` and `TRASH_ENABLED` is `true`.
 
-To go back, set `SAFETY_DEFAULTS` to `legacy`.
+To go back, set `SAFETY_DEFAULTS` to `legacy` and delete `SCOPE_PRESET` if `optIn()` added it. An old purge trigger then works again, so remove it first if you do not want the purge.
 
 ---
 

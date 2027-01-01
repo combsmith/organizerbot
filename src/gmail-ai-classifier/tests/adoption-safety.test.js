@@ -574,6 +574,168 @@ describe.each(COPIES)('%s', (_name, mod) => {
     })
   })
 
+  describe('built-in searches of the sweeps', () => {
+    const TEST_LABEL = {
+      SCOPE_PRESET: 'test-label',
+      SCOPE_TEST_LABEL: 'Try me/First',
+    }
+    const SWEEPS = [
+      [
+        'runRealignmentAudit',
+        (services) => mod.runRealignmentAudit(undefined, {}, null, services),
+      ],
+      [
+        'auditAndBackfillCanonicalAttachments',
+        (services) =>
+          mod.auditAndBackfillCanonicalAttachments({}, null, services),
+      ],
+    ]
+
+    describe.each(SWEEPS)('%s', (_name, run) => {
+      test('starts with the new-mail limit on a new install', () => {
+        const account = openAccount()
+        run(account.services)
+        expect(account.queries()).toHaveLength(1)
+        expect(account.queries()[0].startsWith(NEW_MAIL + ' (')).toBe(true)
+      })
+
+      test('starts with the test label on test-label', () => {
+        const account = openAccount({
+          properties: TEST_LABEL,
+          gmailLabels: ['Try me/First'],
+        })
+        run(account.services)
+        expect(account.queries()[0].startsWith('label:"Try me/First" (')).toBe(
+          true
+        )
+      })
+
+      test('searches nothing when the test label does not exist', () => {
+        const account = openAccount({ properties: TEST_LABEL })
+        run(account.services)
+        expect(account.queries()).toEqual([])
+      })
+
+      test('is not limited on an existing install', () => {
+        const account = existingAccount()
+        run(account.services)
+        expect(account.queries()).toHaveLength(1)
+        expect(account.queries()[0]).not.toMatch(/after:|Try me/)
+      })
+    })
+
+    test('runRealignmentAudit uses the own query of the owner as written', () => {
+      const account = openAccount()
+      mod.runRealignmentAudit('label:mine', {}, null, account.services)
+      expect(account.queries()).toEqual(['label:mine'])
+    })
+
+    test('the backfill uses the own query of the owner as written', () => {
+      const account = openAccount()
+      mod.auditAndBackfillCanonicalAttachments(
+        { query: 'label:mine' },
+        null,
+        account.services
+      )
+      expect(account.queries()).toEqual(['label:mine'])
+    })
+  })
+
+  describe('SAVE_ATTACHMENTS=false in the sweeps', () => {
+    test('unzipExistingDriveArchive saves nothing', () => {
+      const account = openAccount({
+        properties: { SAVE_ATTACHMENTS: 'false' },
+      })
+      expect(
+        mod.unzipExistingDriveArchive('any.zip', null, account.services)
+      ).toEqual([])
+      expect(account.drive.created).toEqual([])
+    })
+
+    test('reclassifyThreadsByQuery makes no Drive change', () => {
+      const thread = createThread({
+        labels: ['Finance/Banking'],
+        attachments: [createAttachment('statement.pdf')],
+      })
+      const account = openAccount({
+        properties: { SAVE_ATTACHMENTS: 'false' },
+        search: () => [thread],
+        classification: FINANCE,
+      })
+      mod.reclassifyThreadsByQuery('x', {}, null, account.services)
+      expect(account.drive.created).toEqual([])
+    })
+  })
+
+  describe('PROTECTED_LABELS that match no label', () => {
+    test('the purge logs them', () => {
+      const account = existingAccount({
+        properties: {
+          DRY_RUN: 'false',
+          TRASH_ENABLED: 'true',
+          PROTECTED_LABELS: 'Tax Docs',
+        },
+        gmailLabels: ['Tax-Docs'],
+      })
+      mod[PURGE](undefined, account.services)
+      expect(console.log.mock.calls.flat().join('\n')).toMatch(
+        /match no label: tax docs/
+      )
+    })
+
+    test('the purge logs nothing when every label matches', () => {
+      const account = existingAccount({
+        properties: {
+          DRY_RUN: 'false',
+          TRASH_ENABLED: 'true',
+          PROTECTED_LABELS: 'Tax-Docs',
+        },
+        gmailLabels: ['Tax-Docs'],
+      })
+      mod[PURGE](undefined, account.services)
+      expect(console.log.mock.calls.flat().join('\n')).not.toMatch(
+        /match no label/
+      )
+    })
+  })
+
+  describe('the warning about the 5-minute run', () => {
+    const WARNING = /apply only to the weekly purge so far/
+    test('is logged once on a safe install', () => {
+      const account = openAccount()
+      mod[PROCESS](undefined, account.services)
+      expect(warnings().match(new RegExp(WARNING, 'g'))).toHaveLength(1)
+    })
+
+    test('is not logged on a legacy install', () => {
+      const account = existingAccount()
+      mod[PROCESS](undefined, account.services)
+      expect(warnings()).not.toMatch(WARNING)
+    })
+  })
+
+  describe('one trace of an existing install is enough', () => {
+    const PROPERTIES = [
+      'GEMINI_BACKOFF_UNTIL',
+      'GEMINI_BACKOFF_FAILURES',
+      'SECONDARY_SWEEP_OFFSET',
+      'AUDIT_CLASSIFICATIONS_OFFSET',
+      'RETENTION_PURGE_OFFSET',
+      'GITHUB_SYNC_LAST_STATUS',
+    ]
+    test.each(ALL_TRIGGERS)('the trigger %s alone', (handler) => {
+      const account = openAccount({ triggers: [handler] })
+      mod[PROCESS](undefined, account.services)
+      expect(account.script.getProperty('SAFETY_DEFAULTS')).toBe('legacy')
+    })
+
+    test.each(PROPERTIES)('the property %s alone', (name) => {
+      const account = openAccount({ properties: { [name]: '1' } })
+      mod[PROCESS](undefined, account.services)
+      expect(account.script.getProperty('SAFETY_DEFAULTS')).toBe('legacy')
+    })
+  })
+
   describe('held threads', () => {
     const held = (count, prefix = 'held') =>
       Array.from({ length: count }, (_, i) =>

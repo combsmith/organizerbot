@@ -25,6 +25,7 @@ const {
   safetyStartRun,
   safetyOptIn,
   safetyMayAct,
+  safetyUnmatchedLabels,
 } = require('../safety.gs')
 // Apps Script shares one global scope across .gs files, so the GitHub sync
 // helpers exist only in gitHubSync.gs; load them explicitly under Node.
@@ -5328,6 +5329,14 @@ function extractZipArchiveToSubfolder(
  * @returns {Array} Array of extracted file summaries
  */
 function unzipExistingDriveArchive(fileIdOrName, targetFolder, services) {
+  const run = startClassifierRun_(null, services)
+  if (!run || run.safetySettings.saveAttachments !== true) {
+    console.log(
+      '[unzipExistingDriveArchive] Nothing was saved. Saving needs ' +
+        'SAVE_ATTACHMENTS=true and valid settings.'
+    )
+    return []
+  }
   const drive =
     services?.DriveApp || (typeof DriveApp !== 'undefined' ? DriveApp : null)
   if (!drive && !targetFolder) {
@@ -6579,10 +6588,13 @@ function auditAndBackfillCanonicalAttachments(options, config, services) {
           ' OR ' + canonicalSubLabelTerms.join(' OR ') + ')'
         )
       : defaultCanonicalQuery
-  const searchQuery = opts.query || defaultQuery
+  // The owner's own query is used as it is. The built-in one follows the scope.
+  const scope = run && !opts.query ? resolveMailScope_(run, gmail) : null
+  const searchQuery =
+    opts.query || (scope && withinMailScope_(defaultQuery, scope))
 
   let threads = []
-  if (run && typeof gmail.search === 'function') {
+  if (run && searchQuery && typeof gmail.search === 'function') {
     threads = sortThreadsByLastMessageDate_(
       gmail.search(searchQuery, 0, maxThreads) || []
     )
@@ -7817,7 +7829,11 @@ function reclassifyThreadsByQuery(searchQuery, options, config, services) {
       const drive =
         (services && services.DriveApp) ||
         (typeof DriveApp !== 'undefined' ? DriveApp : null)
-      if (drive && isCanonicalClassification(classification, cfg)) {
+      if (
+        drive &&
+        cfg.safetySettings.saveAttachments === true &&
+        isCanonicalClassification(classification, cfg)
+      ) {
         const newSubfolder = resolveTaxonomySubfolderName(
           newDomain,
           newSubLabel,
@@ -8274,6 +8290,9 @@ function runRealignmentAudit(query, options, config, services) {
   const gmail =
     (services && services.GmailApp) ||
     (typeof GmailApp !== 'undefined' ? GmailApp : null)
+  // The owner's own query is used as it is. The built-in one follows the scope.
+  const scope = query ? { limit: '' } : resolveMailScope_(cfg, gmail)
+  if (!scope) return emptyReclassifyReport_(query, options?.dryRun !== false)
   let searchQuery = query
 
   if (!searchQuery && gmail && typeof gmail.getUserLabels === 'function') {
@@ -8309,7 +8328,7 @@ function runRealignmentAudit(query, options, config, services) {
   }
 
   return reclassifyThreadsByQuery(
-    searchQuery,
+    withinMailScope_(searchQuery, scope),
     Object.assign({ maxThreads: 25, dryRun: true }, options || {}),
     cfg,
     services
@@ -8457,6 +8476,10 @@ function purgeExpiredEmailsByRetentionPolicy(customConfig, customServices) {
       '[purgeExpiredEmailsByRetentionPolicy] GmailApp service is missing.'
     )
     return { trashedCount: 0, exemptedCount: 0 }
+  }
+  // Logs each protected label that matches no label in Gmail.
+  if (settings.protectedLabels.length > 0) {
+    safetyUnmatchedLabels(settings, gmail, console)
   }
 
   // Explicitly exclude threads sent by user or containing user replies
@@ -8692,6 +8715,13 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
     )
     const config = startClassifierRun_(customConfig, services)
     if (!config) return
+    if (config.safetySettings.mode === 'safe') {
+      console.warn(
+        '[processEmailsWithAiClassifier] DRY_RUN, TRASH_ENABLED and the protected ' +
+          'lists apply only to the weekly purge so far. This run can label, ' +
+          'archive and trash mail.'
+      )
+    }
 
     if (!config.geminiApiKey) {
       console.error(
