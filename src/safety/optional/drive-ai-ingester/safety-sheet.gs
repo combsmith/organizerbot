@@ -657,6 +657,7 @@ function safetyPlanEntry(run, context, item) {
       ...safetyMakeBareEntry(run, item),
       status: 'failed',
       note: safetyErrorText(error),
+      isBare: true,
     }
   }
 }
@@ -671,6 +672,11 @@ function safetyWritePlan(run, entries) {
     const i = known.get(entry.id)
     if (i === undefined) {
       added.push(entry)
+    } else if (entry.isBare) {
+      // The item could not be read: keep what Plan already knew about it.
+      const cells = safetyEntryCells(entry)
+      safetyWriteCells(tab, i + 2, 2, [cells.slice(1, 3)])
+      safetyWriteCells(tab, i + 2, 14, [cells.slice(13, 15)])
     } else {
       const cells = safetyEntryCells({ ...entry, entryId: index[i][0] })
       safetyWriteCells(tab, i + 2, 1, [cells])
@@ -755,6 +761,16 @@ function safetyApplyGroup(run, items) {
     )
   }
 
+  try {
+    if (safetyIsPaused(install)) {
+      results.forEach((result) => skip(result, 'The tool is paused'))
+      return results
+    }
+  } catch (error) {
+    results.forEach((result) => skip(result, error))
+    return results
+  }
+
   const recorded = []
   items.forEach((item, i) => {
     try {
@@ -784,10 +800,18 @@ function safetyApplyGroup(run, items) {
   run.isRecorded = true
 
   for (const { item, result } of recorded) {
+    let wasPaused = true
     try {
-      if (safetyIsPaused(install)) {
-        throw new Error('Not started, because the tool was paused')
-      }
+      wasPaused = safetyIsPaused(install)
+    } catch (error) {
+      skip(result, error)
+      continue
+    }
+    if (wasPaused) {
+      skip(result, 'Not started, because the tool was paused')
+      continue
+    }
+    try {
       item.apply()
       result.status = 'done'
     } catch (error) {
@@ -800,7 +824,8 @@ function safetyApplyGroup(run, items) {
   try {
     const updates = recorded.map(({ entry, result }) => ({
       entryId: entry.entryId,
-      status: result.status,
+      // Never started, so there is nothing to undo.
+      status: result.status === 'skipped' ? 'undone' : result.status,
       note: result.note,
     }))
     safetySaveStatuses(install, spreadsheet, updates)
@@ -817,7 +842,8 @@ function safetyApplyGroup(run, items) {
 /**
  * Makes changes, each only after its original state is saved in the journal.
  * Returns { id, status, note } for each item: 'done', 'failed' (it may be partly
- * changed) or 'skipped' (it was not recorded, so it was left alone).
+ * changed) or 'skipped' (it was not recorded or not started, because the tool
+ * was paused, so it was left alone).
  */
 function safetyApplyChanges(run, items) {
   if (run.dryRun) {
@@ -843,7 +869,8 @@ function safetyCompareEntries(a, b) {
     const numberOf = ({ entryId }) => Number(entryId.split('-').pop())
     return numberOf(a) - numberOf(b)
   }
-  return a.time < b.time ? -1 : 1
+  if (a.time !== b.time) return a.time < b.time ? -1 : 1
+  return a.runId < b.runId ? -1 : 1
 }
 
 /**
@@ -929,6 +956,17 @@ function safetyUndoThread(context, entry, later) {
   )
   if (deleted.length > 0) {
     problems.push(deleted.length + ' message(s) no longer exist')
+  }
+
+  // A label the run created was recorded by name, so a rename hides it.
+  const labelsAfter = JSON.parse(entry.after).labels || []
+  const lost = prior.add.filter(
+    (key) => labelsAfter.includes(key) && !labels.isOwn(key)
+  )
+  if (entry.status !== 'failed' && lost.length > 0) {
+    problems.push(
+      'Not removed, as it was renamed or deleted since: ' + lost.join(', ')
+    )
   }
 
   const isProtected = () => {
@@ -1246,6 +1284,7 @@ if (typeof module !== 'undefined' && module.exports) {
   // Apps Script puts the functions of safety.gs in the same scope.
   Object.assign(globalThis, require('./index'))
   module.exports = {
+    safetyCompareEntries,
     safetySheetContractVersion,
     safetySheetServices,
     safetyOpenRun,

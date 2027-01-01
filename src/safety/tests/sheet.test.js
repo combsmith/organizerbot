@@ -287,6 +287,38 @@ describe('the plan of a dry run', () => {
     })
   })
 
+  test('a failed read keeps what Plan already knew about the item', () => {
+    const install = dry()
+    const first = openRun(install).run
+    sheet.safetyPlanItems(first, [
+      {
+        ...archive(install),
+        fingerprint: 'fp1',
+        aiResult: '{"a":1}',
+        rulesHash: 'r1',
+      },
+    ])
+    const second = openRun(install).run
+    const broken = { ...archive(install), fingerprint: 'fp2' }
+    install.services.Gmail.Users.Threads.get.mockImplementationOnce(() => {
+      throw new Error('Gmail is down')
+    })
+    sheet.safetyPlanItems(second, [broken])
+    expect(rowsOf(install, 'Plan')).toHaveLength(1)
+    expect(rowsOf(install, 'Plan')[0]).toMatchObject({
+      'Run ID': second.id,
+      Status: 'failed',
+      Note: 'Gmail is down',
+      Title: 'Your order',
+      Fingerprint: 'fp1',
+      'AI result': '{"a":1}',
+      'Rules hash': 'r1',
+    })
+    expect(JSON.parse(rowsOf(install, 'Plan')[0].Before)).toMatchObject({
+      inInbox: true,
+    })
+  })
+
   test('records a status and note from the tool, and items it cannot read', () => {
     const install = dry()
     const { run } = openRun(install)
@@ -523,8 +555,86 @@ describe('recording before changing', () => {
     }
     const second = { ...archive(install, 't2'), apply: jest.fn() }
     const results = sheet.safetyApplyChanges(run, [first, second])
-    expect(results.map((r) => r.status)).toEqual(['done', 'failed'])
+    expect(results.map((r) => r.status)).toEqual(['done', 'skipped'])
     expect(second.apply).not.toHaveBeenCalled()
+  })
+
+  test('undo leaves alone an item that a pause stopped before it started', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const first = archive(install)
+    const apply = first.apply
+    first.apply = () => {
+      apply()
+      safety.safetyPauseAll(install)
+    }
+    sheet.safetyApplyChanges(run, [first, archive(install, 't2')])
+    sheet.safetyCloseRun(run)
+    // The owner archives t2 by hand.
+    install.services.Gmail.__modifyThread('t2', [], ['INBOX'])
+    expect(rowsOf(install, 'Journal')[1]).toMatchObject({
+      'Item ID': 't2',
+      Status: 'undone',
+      Note: 'Not started, because the tool was paused',
+    })
+    undo(install, run.id)
+    expect(labelIds(install, 't2')[0]).not.toContain('INBOX')
+    expect(labelIds(install, 't1')[0]).toContain('INBOX')
+  })
+
+  test('a paused run records no new groups', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const many = Array.from({ length: 160 }, (_, i) => {
+      install.services.Gmail.__threads['x' + i] = [message('mx' + i, ['INBOX'])]
+      return { ...archive(install, 'x' + i), apply: jest.fn() }
+    })
+    many[0].apply = () => safety.safetyPauseAll(install)
+    const results = sheet.safetyApplyChanges(run, many)
+    expect(rowsOf(install, 'Journal')).toHaveLength(50)
+    expect(results.filter((r) => r.status === 'skipped')).toHaveLength(159)
+    expect(many[51].apply).not.toHaveBeenCalled()
+  })
+
+  test('changes nothing when the pause flag cannot be read', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const change = { ...archive(install), apply: jest.fn() }
+    jest
+      .spyOn(
+        install.services.PropertiesService.getScriptProperties(),
+        'getProperty'
+      )
+      .mockImplementation(() => {
+        throw new Error('Properties are down')
+      })
+    const [result] = sheet.safetyApplyChanges(run, [change])
+    expect(result).toMatchObject({
+      status: 'skipped',
+      note: 'Properties are down',
+    })
+    expect(change.apply).not.toHaveBeenCalled()
+    expect(rowsOf(install, 'Journal')).toEqual([])
+  })
+
+  test('undo reports a label the run created that was renamed since', () => {
+    const install = classifier()
+    const change = threadChange(install, 't1', { addLabels: ['New label'] }, [
+      ['L9'],
+    ])
+    const apply = change.apply
+    change.apply = () => {
+      install.services.Gmail.__labels.L9 = 'New label'
+      apply()
+    }
+    const { runId } = liveRun(install, change)
+    install.services.Gmail.__labels.L9 = 'Mine/New label'
+    expect(undo(install, runId)).toMatchObject({ notUndone: 1 })
+    expect(rowsOf(install, 'Journal')[0]).toMatchObject({
+      Status: 'not undone',
+      Note: expect.stringContaining('New label'),
+    })
+    expect(labelIds(install, 't1')[0]).toContain('L9')
   })
 
   test('rows stay pending, and can be undone, if the last status is lost', () => {
@@ -569,6 +679,20 @@ describe('recording before changing', () => {
     const rows = rowsOf(install, 'Journal')
     expect(rows).toHaveLength(61)
     expect(JSON.parse(rows[60].Before).inInbox).toBe(false)
+  })
+})
+
+describe('the order of journal entries', () => {
+  const entry = (runId, entryId, time) => ({ runId, entryId, time })
+
+  test('uses the Run ID when two runs share a time, in either row order', () => {
+    const a = entry('run-a', 'run-a-1', '2027-01-01T12:00:00.000Z')
+    const b = entry('run-b', 'run-b-1', '2027-01-01T12:00:00.000Z')
+    expect([a, b].sort(sheet.safetyCompareEntries)).toEqual([a, b])
+    expect([b, a].sort(sheet.safetyCompareEntries)).toEqual([a, b])
+    expect(sheet.safetyCompareEntries(a, b)).toBe(
+      -sheet.safetyCompareEntries(b, a)
+    )
   })
 })
 
