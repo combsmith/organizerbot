@@ -642,28 +642,64 @@ describe.each(COPIES)('%s', (_name, mod) => {
   })
 
   describe('SAVE_ATTACHMENTS=false in the sweeps', () => {
-    test('unzipExistingDriveArchive saves nothing', () => {
+    test.each([
+      ['false', 0],
+      ['true', 1],
+    ])('unzipExistingDriveArchive with %s', (saves, lookups) => {
       const account = openAccount({
-        properties: { SAVE_ATTACHMENTS: 'false' },
+        properties: { SAVE_ATTACHMENTS: saves },
       })
+      const folder = { getFilesByName: jest.fn(() => null) }
       expect(
-        mod.unzipExistingDriveArchive('any.zip', null, account.services)
+        mod.unzipExistingDriveArchive('any.zip', folder, account.services)
       ).toEqual([])
-      expect(account.drive.created).toEqual([])
+      expect(folder.getFilesByName).toHaveBeenCalledTimes(lookups)
     })
 
-    test('reclassifyThreadsByQuery makes no Drive change', () => {
+    test.each([
+      ['false', false],
+      ['true', true],
+    ])('a live reclassifyThreadsByQuery with %s', (saves, hasSaved) => {
       const thread = createThread({
-        labels: ['Finance/Banking'],
         attachments: [createAttachment('statement.pdf')],
       })
+      const account = openAccount({ search: () => [thread] })
+      const sortAs = (classification) => {
+        account.services.classifyFn.mockReturnValue({ ...classification })
+        mod.reclassifyThreadsByQuery(
+          'x',
+          { dryRun: false },
+          undefined,
+          account.services
+        )
+      }
+      // The attachment is saved first, so that there is a file to move.
+      sortAs({
+        ...FINANCE,
+        canonicalDomain: '01_Household',
+        canonical_label: '01_Household',
+        subLabel: 'Household/Property',
+      })
+      const before = account.drive.created.length
+      expect(before).toBeGreaterThan(0)
+
+      account.script.setProperty('SAVE_ATTACHMENTS', saves)
+      sortAs(FINANCE)
+      expect(thread.labelNames()).toContain('Finance/Banking')
+      expect(account.drive.created.length > before).toBe(hasSaved)
+    })
+
+    test('the backfill says that saving is off', () => {
       const account = openAccount({
         properties: { SAVE_ATTACHMENTS: 'false' },
-        search: () => [thread],
-        classification: FINANCE,
       })
-      mod.reclassifyThreadsByQuery('x', {}, null, account.services)
-      expect(account.drive.created).toEqual([])
+      const report = mod.auditAndBackfillCanonicalAttachments(
+        { dryRun: false },
+        undefined,
+        account.services
+      )
+      expect(report.dryRun).toBe(true)
+      expect(warnings()).toMatch(/SAVE_ATTACHMENTS is off/)
     })
   })
 
