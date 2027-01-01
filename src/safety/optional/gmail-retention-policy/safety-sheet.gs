@@ -734,11 +734,10 @@ function safetyWritePlan(run, entries) {
       const cells = safetyEntryCells(entry)
       safetyWriteCells(tab, i + 2, 2, [cells.slice(1, 3)])
       safetyWriteCells(tab, i + 2, 14, [cells.slice(13, 15)])
-      // A row without a fingerprint takes the current one, so that a newer
-      // message resets its attempts. Its answer is cleared with it.
-      const hasFingerprint =
-        tab.getRange(i + 2, 16, 1, 1).getValues()[0][0] !== ''
-      if (entry.fingerprint && !hasFingerprint) {
+      // The attempts in the note and the settings are those of this fingerprint,
+      // and a stored answer is only good for its own one.
+      const saved = tab.getRange(i + 2, 16, 1, 1).getValues()[0][0]
+      if (entry.fingerprint && saved !== entry.fingerprint) {
         safetyWriteCells(tab, i + 2, 16, [[entry.fingerprint, '']])
       }
       if (entry.rulesHash) safetyWriteCells(tab, i + 2, 19, [cells.slice(18)])

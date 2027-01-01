@@ -1435,7 +1435,9 @@ describe.each(COPIES)('%s', (_name, mod) => {
         gemini: TRASH,
       })
       process(account)
-      expect(account.queries()).toContain(`label:${HOLD_TERM} newer_than:2y`)
+      expect(account.queries()).toContain(
+        `label:${HOLD_TERM} newer_than:2y -label:AI/Manual-Review`
+      )
       expect(thread.actions).toEqual(['trash'])
     })
 
@@ -1649,6 +1651,209 @@ describe.each(COPIES)('%s', (_name, mod) => {
       ).toBe(true)
       mod.undoRun(lastRun(account), account.services)
       expect(account.drive.tree()).toMatchObject(before)
+    })
+  })
+
+  describe('what the review of this change found', () => {
+    const RECENT = { date: new Date('2026-06-14T00:00:00Z') }
+    const NEW_RULES = ['PROTECTED_SENDERS', 'other@example.org']
+    const labelIds = (thread) =>
+      thread.messages.map((m) => [...m.labelIds].sort())
+
+    test.each([
+      ['the trash', { TRASH_ENABLED: 'true' }, TRASH],
+      ['the archive', {}, ARCHIVE],
+      ['a hold', {}, TRASH],
+    ])(
+      'mail that arrives before the change is made stops %s',
+      (_kind, properties, answer) => {
+        const thread = createThread(RECENT)
+        const account = openAccount({
+          threads: [thread],
+          properties: { ...LIVE, ...properties },
+          gemini: answer,
+        })
+        thread.refresh = jest.fn(() => {
+          if (thread.messages.length === 1)
+            thread.reply('new@other.example.net')
+        })
+        process(account)
+        expect(thread.messages).toHaveLength(2)
+        expect(labelIds(thread)).toEqual([
+          ['INBOX', 'UNREAD'],
+          ['INBOX', 'UNREAD'],
+        ])
+        expect(account.rows('Journal')[0]).toMatchObject({
+          Status: 'failed',
+          Note: expect.stringContaining('A new message arrived'),
+        })
+        // The next run decides about all of it, and undo takes all of it back.
+        process(account)
+        expect(thread.labelNames()).toContain('Processed')
+        mod.undoRun(lastRun(account), account.services)
+        expect(labelIds(thread)).toEqual([
+          ['INBOX', 'UNREAD'],
+          ['INBOX', 'UNREAD'],
+        ])
+      }
+    )
+
+    test('a protected label that is added at the last moment counts', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: { ...LIVE_TRASH, PROTECTED_LABELS: 'Mine' },
+        gemini: TRASH,
+      })
+      thread.refresh = () => thread.modify(['L:Mine'], [])
+      process(account)
+      expect(thread.actions).toEqual([])
+      expect(account.rows('Journal')[0]).toMatchObject({
+        Status: 'failed',
+        Note: expect.stringContaining('No trash'),
+      })
+    })
+
+    test('a thread whose state cannot be read is sent in 3 runs at most', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({ threads: [thread], gemini: KEEP })
+      process(account)
+      account.services.Gmail.Users.Threads.get.mockImplementation(() => {
+        throw new Error('Try again later')
+      })
+      // Each newer message starts the count again.
+      for (const from of ['a@other.example.net', 'b@other.example.net']) {
+        thread.reply(from)
+        account.requests.gemini.length = 0
+        for (let i = 0; i < 6; i++) process(account)
+        expect(account.rows('Plan')[0]).toMatchObject({
+          Status: 'failed',
+          Note: expect.stringMatching(/^Attempt 3 of 3/),
+        })
+        expect(account.requests.gemini.length).toBeLessThanOrEqual(3)
+        expect(account.requests.gemini.length).toBeGreaterThan(0)
+      }
+    })
+
+    test('a dry run with trash on lists the threads a live run held', () => {
+      const thread = createThread({
+        ...RECENT,
+        labels: [HOLD_LABEL, 'Processed'],
+        system: ['INBOX'],
+      })
+      const account = openAccount({
+        threads: [thread],
+        properties: { TRASH_ENABLED: 'true' },
+        gemini: TRASH,
+      })
+      process(account)
+      expect(account.rows('Plan')).toMatchObject([
+        { Status: 'planned', Action: expect.stringContaining('Move to trash') },
+      ])
+      account.script.setProperty('DRY_RUN', 'false')
+      process(account)
+      expect(thread.actions).toEqual(['trash'])
+    })
+
+    test.each([
+      [PROCESS, (account) => process(account)],
+      [
+        'sweepAllUnreadInboxEmails',
+        (account) => mod.sweepAllUnreadInboxEmails({}, null, account.services),
+      ],
+    ])('%s does not keep a held row out of date', (_entry, run) => {
+      const thread = createThread(RECENT)
+      const account = openAccount({ threads: [thread], gemini: TRASH })
+      run(account)
+      thread.modify(['L:' + HOLD_LABEL], [])
+      account.script.setProperty(...NEW_RULES)
+      run(account)
+      expect(account.rows('Plan')).toMatchObject([
+        { Status: 'no change', Reason: 'A live run leaves it as it is' },
+      ])
+    })
+
+    test('the recovery sweep updates rows by the rule that made them', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({ gemini: ARCHIVE })
+      let isFound = true
+      account.gmail.search.mockImplementation((query) =>
+        isFound && !query.includes('Employment') ? [thread] : []
+      )
+      mod.runMissedEmailsSweep(null, account.services)
+      const [{ Action: planned }] = account.rows('Plan')
+      expect(planned).toContain('Archive')
+      isFound = false
+      account.script.setProperty(...NEW_RULES)
+      mod.runMissedEmailsSweep(null, account.services)
+      expect(account.rows('Plan')).toMatchObject([
+        { Status: 'planned', Action: planned },
+      ])
+    })
+
+    test.each([
+      ['the 5-minute run', (account) => process(account)],
+      ['a batch', (account, thread) => batch(account, [thread])],
+    ])('labels that cannot be read do not stop %s', (_entry, run) => {
+      const thread = createThread()
+      const account = existingAccount({ threads: [thread], gemini: KEEP })
+      thread.getLabels = () => {
+        throw new Error('Gmail is not available')
+      }
+      run(account, thread)
+      expect(thread.labelNames()).toEqual(['Finance/Banking', 'Processed'])
+    })
+
+    test('a failed look for held threads does not stop an existing install', () => {
+      const thread = createThread()
+      const account = existingAccount({ threads: [thread], gemini: KEEP })
+      const find = account.gmail.getUserLabelByName
+      account.gmail.getUserLabelByName = (name) => {
+        if (name === HOLD_LABEL) throw new Error('Gmail is not available')
+        return find(name)
+      }
+      process(account)
+      expect(thread.labelNames()).toContain('Processed')
+    })
+
+    describe('a thread that failed 3 times', () => {
+      const failThreeTimes = (run = process) => {
+        const thread = createThread({ ...RECENT, from: 'bills@example.net' })
+        const account = openAccount({
+          threads: [thread],
+          gemini: () => null,
+        })
+        for (let i = 0; i < 3; i++) {
+          run(account, [thread])
+          account.script.deleteProperty('GEMINI_BACKOFF_UNTIL')
+        }
+        expect(account.rows('Plan')[0].Note).toMatch(/^Attempt 3 of 3/)
+        account.requests.gemini.length = 0
+        return { account, thread }
+      }
+
+      test.each([
+        [PROCESS, process],
+        ['processThreadBatch', batch],
+      ])('stays failed in %s, without a request', (_entry, run) => {
+        const { account, thread } = failThreeTimes(run)
+        account.script.setProperty(...NEW_RULES)
+        run(account, [thread])
+        expect(account.requests.gemini).toEqual([])
+        expect(account.rows('Plan')).toMatchObject([
+          { Status: 'failed', Note: expect.stringMatching(/^Attempt 3 of 3/) },
+        ])
+      })
+
+      test('is previewed once a rule files it without Gemini', () => {
+        const { account } = failThreeTimes()
+        account.script.setProperty('BILLING_SENDER_DOMAINS', 'example.net')
+        process(account)
+        expect(account.requests.gemini).toEqual([])
+        expect(account.rows('Plan')).toMatchObject([
+          { Status: 'planned', Action: expect.stringContaining('Add label') },
+        ])
+      })
     })
   })
 

@@ -446,7 +446,7 @@ describe('the plan of a dry run', () => {
       },
     ])
     const second = openRun(install).run
-    const broken = { ...archive(install), fingerprint: 'fp2' }
+    const broken = { ...archive(install), fingerprint: 'fp1' }
     install.services.Gmail.Users.Threads.get.mockImplementationOnce(() => {
       throw new Error('Gmail is down')
     })
@@ -464,6 +464,33 @@ describe('the plan of a dry run', () => {
     expect(JSON.parse(rowsOf(install, 'Plan')[0].Before)).toMatchObject({
       inInbox: true,
     })
+  })
+
+  test('a failed read does not mix new settings with an old fingerprint', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    sheet.safetyPlanItems(run, [
+      {
+        ...archive(install),
+        fingerprint: 'fp1',
+        aiResult: '{"a":1}',
+        rulesHash: 'r1',
+      },
+    ])
+    install.services.Gmail.Users.Threads.get.mockImplementationOnce(() => {
+      throw new Error('Gmail is down')
+    })
+    sheet.safetyPlanItems(run, [
+      { ...archive(install), fingerprint: 'fp2', rulesHash: 'r2' },
+    ])
+    expect(rowsOf(install, 'Plan')).toMatchObject([
+      {
+        Status: 'failed',
+        Fingerprint: 'fp2',
+        'AI result': '',
+        'Rules hash': 'r2',
+      },
+    ])
   })
 
   test('records a status and note from the tool, and items it cannot read', () => {

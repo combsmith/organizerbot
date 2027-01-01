@@ -2439,11 +2439,9 @@ function processThreadBatch_(threads, config, services) {
       results.push({ threadId: threadId, status: 'empty' })
       return
     }
-    const isHeld = isHeldBack_(
-      threadLabelNames_(thread),
-      config.safetySettings,
-      thread
-    )
+    const isHeld =
+      config.safetySettings.trashEnabled === false &&
+      isHeldBack_(threadLabelNames_(thread), config.safetySettings, thread)
     if (isHeld || !mayTakeNextItem_(services)) {
       results.push({ threadId: threadId, status: isHeld ? 'held' : 'stopped' })
       return
@@ -2476,7 +2474,9 @@ function processThreadBatch_(threads, config, services) {
         thread,
         config
       ) || storedClassification_(thread, config, 'batch')
-    if (!classification) {
+    if (!classification && isRefreshOnly_(thread)) {
+      planUnclassified_(thread, config, 'batch', false)
+    } else if (!classification) {
       classification = classifyEmailWithGemini(
         config,
         sender,
@@ -7552,31 +7552,34 @@ function findEndedHolds_(threads, settings) {
 }
 
 /**
- * Held threads that can be looked at again, now that trash is on. They carry the
- * label that only this tool sets, so an own query of the owner, which usually
- * leaves out processed mail, is not a condition.
+ * The search for held threads that can be looked at again, now that trash is on,
+ * or '' when there are none. They carry the label that only this tool sets, so an
+ * own query of the owner, which usually leaves out processed mail, is not a
+ * condition. Threads in manual review wait for the owner.
  */
-function findReleasedHolds_(gmail, scope, settings, max) {
-  const label =
-    settings.trashEnabled === true &&
-    max > 0 &&
-    safetyMayRemoveLabel(CLASSIFIER_HOLD_LABEL_, settings) &&
-    typeof gmail.getUserLabelByName === 'function'
-      ? gmail.getUserLabelByName(CLASSIFIER_HOLD_LABEL_)
-      : null
+function releasedHoldsQuery_(gmail, scope, config) {
+  const settings = config.safetySettings
+  let label = null
+  try {
+    label =
+      settings.trashEnabled === true &&
+      safetyMayRemoveLabel(CLASSIFIER_HOLD_LABEL_, settings) &&
+      typeof gmail.getUserLabelByName === 'function'
+        ? gmail.getUserLabelByName(CLASSIFIER_HOLD_LABEL_)
+        : null
+  } catch (e) {
+    console.warn('[safety] Could not look for held threads: ' + e.message)
+  }
+  if (!label || label.getName() !== CLASSIFIER_HOLD_LABEL_) return ''
   // The purge looks at older threads itself.
-  if (!label || label.getName() !== CLASSIFIER_HOLD_LABEL_) return []
   const query =
-    'label:' + gmailLabelSearchTerm_(CLASSIFIER_HOLD_LABEL_) + ' newer_than:2y'
-  return (
-    gmail.search(
-      settings.scopePreset === 'custom'
-        ? query
-        : withinMailScope_(query, scope),
-      0,
-      max
-    ) || []
-  )
+    'label:' +
+    gmailLabelSearchTerm_(CLASSIFIER_HOLD_LABEL_) +
+    ' newer_than:2y -label:' +
+    gmailLabelSearchTerm_(config.manualReviewLabel || 'AI/Manual-Review')
+  return settings.scopePreset === 'custom'
+    ? query
+    : withinMailScope_(query, scope)
 }
 
 /**
@@ -7893,6 +7896,7 @@ function endClassifierRun_(run) {
   if (!run) return
   try {
     if (run.isDry) {
+      planLeftAlone_(run)
       flushPlan_(run)
       saveDryRunCursors_(run)
     }
@@ -8046,18 +8050,10 @@ function mayPreviewThread_(thread, config, variant) {
   )
   if (attempts >= CLASSIFIER_LIMITS_.attempts) {
     if (known.status === 'out of date') {
-      // Write it back as failed, so that it is not left out of date.
-      planItem_(run, {
-        type: 'thread',
-        id: threadIdOf_(thread),
-        edit: {},
-        action: '',
-        reason: 'Not classified',
-        status: 'failed',
-        note: known.note,
-        fingerprint: known.fingerprint,
-        aiResult: known.aiResult,
-      })
+      // A rule that needs no request may classify it now. Without one it is
+      // written back as failed, and Gemini is not asked again.
+      run.refreshing.add(threadIdOf_(thread))
+      return true
     }
     return false
   }
@@ -8090,12 +8086,15 @@ function rememberClassification_(thread, config, variant, result) {
   const run = activeRun_
   if (!run.isDry) return
   const id = threadIdOf_(thread)
+  const known = run.plan.items.get(id)
+  const fingerprint = threadFingerprint_(thread, config, variant)
   run.plan.items.set(id, {
     functionName: run.name,
     status: '',
-    note: '',
-    ...run.plan.items.get(id),
-    fingerprint: threadFingerprint_(thread, config, variant),
+    ...known,
+    // The attempts for another message do not count for this one.
+    note: previewAttempts_(known, fingerprint) > 0 ? known.note : '',
+    fingerprint: fingerprint,
     aiResult: JSON.stringify(result),
   })
 }
@@ -8177,6 +8176,21 @@ function planItem_(run, item) {
   })
   run.planned.push(row)
   if (run.planned.length >= CLASSIFIER_LIMITS_.planBatch) flushPlan_(run)
+}
+
+/** Updates the rows of threads that this run looked at and left alone. */
+function planLeftAlone_(run) {
+  for (const [id, row] of [...run.plan.items]) {
+    const isOpen = row.status === 'out of date' && row.functionName === run.name
+    if (!isOpen || !run.handled.has(id)) continue
+    planItem_(run, {
+      type: 'thread',
+      id: id,
+      edit: {},
+      action: '',
+      reason: 'A live run leaves it as it is',
+    })
+  }
 }
 
 function flushPlan_(run) {
@@ -8262,15 +8276,21 @@ function findOutOfDateThreads_(run, gmail) {
 /**
  * The threads a dry run looks at: first those whose Plan row is out of date, then
  * the searches, each from where the last dry run stopped. `run.sweepIds` are the
- * threads that only a later search found.
+ * threads that only the search `sweepQuery` found. `isFirstStep`: a later step of
+ * the run has the rules for the rows that are out of date.
  */
-function collectDryRunThreads_(gmail, queries, max) {
+function collectDryRunThreads_(
+  gmail,
+  queries,
+  max,
+  { sweepQuery = '', isFirstStep = false } = {}
+) {
   const run = activeRun_
-  const outOfDate = findOutOfDateThreads_(run, gmail)
+  const outOfDate = isFirstStep ? [] : findOutOfDateThreads_(run, gmail)
   const cursors = readDryRunCursors_(run)
   const found = new Map()
   run.sweepIds = new Set()
-  queries.forEach(function (query, number) {
+  queries.forEach(function (query) {
     const key = run.name + ':' + computeStringHash(query)
     const ids = []
     let start = Number(cursors[key]) || 0
@@ -8289,7 +8309,7 @@ function collectDryRunThreads_(gmail, queries, max) {
         run.refreshing.delete(id)
         if (found.has(id)) continue
         found.set(id, thread)
-        if (number > 0) run.sweepIds.add(id)
+        if (query === sweepQuery) run.sweepIds.add(id)
       }
       isEnd = page.length < size
     }
@@ -8442,10 +8462,14 @@ function openThreadChanges_(thread, config, services) {
     /** Takes the hold label off a thread that was looked at again. */
     releaseHold: function () {
       if (isHold) return
-      const held = (
-        typeof thread.getLabels === 'function' ? thread.getLabels() || [] : []
-      ).find((l) => l.getName && l.getName() === CLASSIFIER_HOLD_LABEL_)
-      if (held) changes.removeLabel(held)
+      try {
+        const held = (
+          typeof thread.getLabels === 'function' ? thread.getLabels() || [] : []
+        ).find((l) => l.getName && l.getName() === CLASSIFIER_HOLD_LABEL_)
+        if (held) changes.removeLabel(held)
+      } catch (e) {
+        console.warn('[safety] Could not take the hold label off: ' + e.message)
+      }
     },
     markRead: () =>
       step('read', 'Mark as read', { markRead: true }, () => thread.markRead()),
@@ -9723,7 +9747,9 @@ function revertAndQueueMissedCareerEmails_(gmail, cfg, scope, services) {
   try {
     const query = withinMailScope_(recoverySearch, scope)
     const threads = run.isDry
-      ? collectDryRunThreads_(gmail, [query], 20)
+      ? collectDryRunThreads_(gmail, [query], 20, {
+          isFirstStep: run.name !== 'revertAndQueueMissedCareerEmails',
+        })
       : sortThreadsByLastMessageDate_(gmail.search(query, 0, 20) || [])
     findEndedHolds_(threads, cfg.safetySettings)
     for (let i = 0; i < threads.length; i++) {
@@ -10385,10 +10411,12 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
     )
     let threads
     if (run.isDry) {
+      const holdsQuery = releasedHoldsQuery_(gmail, scope, config)
       threads = collectDryRunThreads_(
         gmail,
-        [scope.query, sweepQuery],
-        CLASSIFIER_LIMITS_.dryRunItems
+        [scope.query, holdsQuery, sweepQuery].filter(Boolean),
+        CLASSIFIER_LIMITS_.dryRunItems,
+        { sweepQuery: sweepQuery }
       )
     } else {
       const rawPrimaryThreads = searchThreadsNotHeld_(
@@ -10398,14 +10426,13 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
         config.safetySettings
       )
       const known = rawPrimaryThreads.map(threadIdOf_)
+      const room = 10 - rawPrimaryThreads.length
+      const holdsQuery =
+        room > 0 ? releasedHoldsQuery_(gmail, scope, config) : ''
+      const released = holdsQuery ? gmail.search(holdsQuery, 0, room) || [] : []
       threads = sortThreadsByLastMessageDate_(
         rawPrimaryThreads.concat(
-          findReleasedHolds_(
-            gmail,
-            scope,
-            config.safetySettings,
-            10 - rawPrimaryThreads.length
-          ).filter((thread) => !known.includes(threadIdOf_(thread)))
+          released.filter((thread) => !known.includes(threadIdOf_(thread)))
         )
       )
     }
