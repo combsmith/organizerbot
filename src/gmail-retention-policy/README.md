@@ -125,7 +125,8 @@ To give an existing install the preview, undo and the other new defaults:
 1. Update it as described above, but leave out step 5.
 2. Add the two files listed under [New install or opting in](#new-install-or-opting-in).
 3. Run `optIn()`, and approve the authorization prompt. Settings you have already set keep their values.
-4. Run `resumeAll()`, or `createHourlyTrigger()` if you deleted the trigger by hand. The next run is a preview.
+4. Set the Script Property `DRY_RUN` to `true`. `optIn()` keeps a `DRY_RUN` or `TRASH_ENABLED` you set before, so without this the next run can still trash mail.
+5. Run `resumeAll()`, or `createHourlyTrigger()` if you deleted the trigger by hand. The next run is a preview.
 
 To go back, set `SAFETY_DEFAULTS` to `legacy`.
 
