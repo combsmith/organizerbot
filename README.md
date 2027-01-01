@@ -37,19 +37,19 @@ Works for every script in the catalog and runs entirely under your own Google ac
 
 Only the top-level runtime files in each script folder are needed — nested `src/` and `tests/` directories are for local Node.js/Jest development only.
 
-| Script Folder                                                    | Runtime Files to Copy                                                            | Configuration                                                                                                                                                    |
-| :--------------------------------------------------------------- | :------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`src/gmail-to-drive-by-labels`](./src/gmail-to-drive-by-labels) | `code.gs`, `config.gs`                                                           | Edit `getProcessConfig()` in `config.gs`                                                                                                                         |
-| [`src/calendar-to-sheets`](./src/calendar-to-sheets)             | `code.gs`, `config.gs`                                                           | Edit `SYNC_CONFIGS` in `config.gs`                                                                                                                               |
-| [`src/gmail-ai-classifier`](./src/gmail-ai-classifier)           | `code.gs`, `config.gs`, `gitHubSync.gs`, `appsscript.json`                       | Set Script Properties (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`, optional tuning keys — see script README)                        |
-| [`src/drive-ai-ingester`](./src/drive-ai-ingester)               | `code.gs`, `config.gs`, `gitHubSync.gs`, `domain-profiles.gs`, `appsscript.json` | Set Script Properties (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`, optional `DOMAIN_PROFILE` / Drive root keys — see script README) |
-| [`src/gmail-retention-policy`](./src/gmail-retention-policy)     | `config.gs`, `retention-logic.gs`, `code.gs`, `appsscript.json`                  | Edit `getRetentionConfig()` in `config.gs`                                                                                                                       |
+| Script Folder                                                    | Runtime Files to Copy                                                                         | Configuration                                                                                                                                                    |
+| :--------------------------------------------------------------- | :-------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`src/gmail-to-drive-by-labels`](./src/gmail-to-drive-by-labels) | `code.gs`, `config.gs`                                                                        | Edit `getProcessConfig()` in `config.gs`                                                                                                                         |
+| [`src/calendar-to-sheets`](./src/calendar-to-sheets)             | `code.gs`, `config.gs`                                                                        | Edit `SYNC_CONFIGS` in `config.gs`                                                                                                                               |
+| [`src/gmail-ai-classifier`](./src/gmail-ai-classifier)           | `code.gs`, `config.gs`, `gitHubSync.gs`, `safety.gs`, `appsscript.json`                       | Set Script Properties (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`, optional tuning keys — see script README)                        |
+| [`src/drive-ai-ingester`](./src/drive-ai-ingester)               | `code.gs`, `config.gs`, `gitHubSync.gs`, `domain-profiles.gs`, `safety.gs`, `appsscript.json` | Set Script Properties (`GEMINI_API_KEY`, `GITHUB_PAT`, `GITHUB_REPO_OWNER`, `GITHUB_REPO_NAME`, optional `DOMAIN_PROFILE` / Drive root keys — see script README) |
+| [`src/gmail-retention-policy`](./src/gmail-retention-policy)     | `config.gs`, `safety.gs`, `retention-logic.gs`, `code.gs`, `appsscript.json`                  | Edit `getRetentionConfig()` in `config.gs`                                                                                                                       |
 
 #### Browser editor steps
 
 1. **Pick a script** from the catalog above and open its folder and `README.md`.
 2. **Create a project:** go to [script.google.com](https://script.google.com/) → **New project**.
-3. **Add the runtime files:** replace the default `Code.gs` with `code.gs`, then use **+ → Script** to add each remaining `.gs` file listed above. For `gmail-retention-policy`, follow its [README setup section](./src/gmail-retention-policy/README.md#files-to-paste) to paste the four files in order: `config.gs`, `retention-logic.gs`, `code.gs`, and `appsscript.json` manifest. For scripts with `appsscript.json`, enable **Project Settings → Show "appsscript.json" manifest file in editor** and replace its contents.
+3. **Add the runtime files:** replace the default `Code.gs` with `code.gs`, then use **+ → Script** to add each remaining `.gs` file listed above. For `gmail-retention-policy`, follow its [README setup section](./src/gmail-retention-policy/README.md#files-to-paste) to paste the five files in order: `config.gs`, `safety.gs`, `retention-logic.gs`, `code.gs`, and `appsscript.json` manifest. For scripts with `appsscript.json`, enable **Project Settings → Show "appsscript.json" manifest file in editor** and replace its contents.
 4. **Configure:** update `config.gs` or add the required keys under **Project Settings → Script Properties**, following that script's `README.md`.
 5. **Run once and authorize:** select the script's entry-point or trigger-installer function from the dropdown and click **Run**. Google asks you to approve access for your own project.
 6. **Schedule it:**
@@ -59,13 +59,13 @@ Only the top-level runtime files in each script folder are needed — nested `sr
 
 #### `clasp` install (optional, recommended for multi-file scripts)
 
-For scripts that include `appsscript.json`, you can push from a separate directory using [`@google/clasp`](https://github.com/google/clasp). `gmail-ai-classifier` and `drive-ai-ingester` each include a `.claspignore` that excludes tests and `src/index.js`. For `gmail-retention-policy`, copy its runtime files listed above into a clean directory before pushing. This example is for `gmail-retention-policy` only:
+For scripts that include `appsscript.json`, you can push from a separate directory using [`@google/clasp`](https://github.com/google/clasp). `gmail-ai-classifier`, `drive-ai-ingester` and `gmail-retention-policy` each include a `.claspignore` that excludes tests and `src/index.js`. This example is for `gmail-retention-policy` only:
 
 ```sh
 mkdir -p ~/my-organizerbot-project && cd ~/my-organizerbot-project
 npx @google/clasp login
 npx @google/clasp create --type standalone --title "My Automation"
-cp <path-to-repo>/src/gmail-retention-policy/{config.gs,retention-logic.gs,code.gs,appsscript.json} .
+cp <path-to-repo>/src/gmail-retention-policy/{config.gs,safety.gs,retention-logic.gs,code.gs,appsscript.json} .
 npx @google/clasp push
 ```
 

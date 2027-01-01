@@ -63,7 +63,7 @@ Share the **parent** folder that holds the 7 domain folders (`01_Household` thro
      mkdir -p ~/my-gas-project && cd ~/my-gas-project
      npx @google/clasp login
      npx @google/clasp create --type standalone --title "Gmail AI Classifier"
-     cp <path-to-repo>/src/gmail-ai-classifier/{code.gs,config.gs,gitHubSync.gs,appsscript.json} .
+     cp <path-to-repo>/src/gmail-ai-classifier/{code.gs,config.gs,gitHubSync.gs,safety.gs,appsscript.json} .
      npx @google/clasp push
      ```
    - Existing project: Create a separate directory and clone, then:
@@ -71,9 +71,10 @@ Share the **parent** folder that holds the 7 domain folders (`01_Household` thro
      mkdir -p ~/my-gas-project && cd ~/my-gas-project
      npx @google/clasp login
      npx @google/clasp clone <YOUR_SCRIPT_ID>
-     cp <path-to-repo>/src/gmail-ai-classifier/{code.gs,config.gs,gitHubSync.gs,appsscript.json} .
+     cp <path-to-repo>/src/gmail-ai-classifier/{code.gs,config.gs,gitHubSync.gs,safety.gs,appsscript.json} .
      npx @google/clasp push
      ```
+     `safety.gs` is shared safety code (settings, protection, pause and uninstall). The tool does not use it yet. It is a copy of [`src/safety/index.js`](../safety/index.js), so edit it there.
 3. Open **Project Settings (gear icon)** $\rightarrow$ **Script Properties**.
 4. Add the following keys. Only `GEMINI_API_KEY` is required.
    - `GEMINI_API_KEY`: **(Required)** Your Google AI Studio API key.

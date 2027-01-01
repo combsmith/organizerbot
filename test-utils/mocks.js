@@ -415,6 +415,111 @@ function createPropertiesService() {
   }
 }
 
+/**
+ * In-memory Properties store. `writes` records every change, in order, so a
+ * test can assert that nothing was written.
+ */
+function createPropertyStore(initial = {}) {
+  const values = new Map(Object.entries(initial))
+  const writes = []
+  return {
+    writes,
+    getProperty: (key) => (values.has(key) ? values.get(key) : null),
+    getProperties: () => Object.fromEntries(values),
+    setProperty: (key, value) => {
+      writes.push(key)
+      values.set(key, String(value))
+    },
+    deleteProperty: (key) => {
+      writes.push(key)
+      values.delete(key)
+    },
+  }
+}
+
+/** ScriptApp with real trigger bookkeeping. `initial` lists handler names. */
+function createScriptApp(initial = []) {
+  const makeTrigger = (handler, schedule = {}) => ({
+    getHandlerFunction: () => handler,
+    schedule,
+  })
+  const triggers = initial.map((handler) => makeTrigger(handler))
+  return {
+    WeekDay: { SUNDAY: 'WeekDay.SUNDAY' },
+    getProjectTriggers: () => triggers.slice(),
+    deleteTrigger: (trigger) => {
+      const idx = triggers.indexOf(trigger)
+      if (idx !== -1) triggers.splice(idx, 1)
+    },
+    newTrigger: (handler) => {
+      const schedule = {}
+      const builder = { timeBased: () => builder }
+      const steps = [
+        'everyMinutes',
+        'everyHours',
+        'everyDays',
+        'onWeekDay',
+        'atHour',
+      ]
+      steps.forEach((step) => {
+        builder[step] = (value) => {
+          schedule[step] = value
+          return builder
+        }
+      })
+      builder.create = () => {
+        const trigger = makeTrigger(handler, schedule)
+        triggers.push(trigger)
+        return trigger
+      }
+      return builder
+    },
+    __handlers: () => triggers.map((t) => t.getHandlerFunction()),
+  }
+}
+
+/**
+ * LockService whose locks can be made unavailable (`available = false`) and
+ * that runs `onAcquire` once a lock is taken, to simulate an overlapping run.
+ */
+function createLockService() {
+  const createLock = () => {
+    const lock = {
+      available: true,
+      held: false,
+      waits: [],
+      onAcquire: null,
+      tryLock: (ms) => {
+        lock.waits.push(ms)
+        if (!lock.available) return false
+        lock.held = true
+        if (lock.onAcquire) lock.onAcquire()
+        return true
+      },
+      releaseLock: () => {
+        lock.held = false
+      },
+    }
+    return lock
+  }
+  const script = createLock()
+  const user = createLock()
+  return {
+    __script: script,
+    __user: user,
+    getScriptLock: () => script,
+    getUserLock: () => user,
+  }
+}
+
+/** Gmail thread with one message per `from` entry and the named labels. */
+function createMailThread({ from = [], labels = [] } = {}) {
+  return {
+    getMessages: () => from.map((sender) => ({ getFrom: () => sender })),
+    getLabels: () => labels.map((name) => createLabel(name)),
+  }
+}
+
 function installGlobals(globals) {
   const gmail = createGmailApp()
   const drive = createDriveApp()
@@ -477,4 +582,8 @@ module.exports = {
   createBlob,
   createCalendarEvent,
   createCalendar,
+  createPropertyStore,
+  createScriptApp,
+  createLockService,
+  createMailThread,
 }
