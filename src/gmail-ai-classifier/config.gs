@@ -3,6 +3,9 @@
  * Supports Multi-Account Household Deployment (Option A)
  */
 
+// Version of docs/adr/0002-adoption-safety-contract.md this file belongs to.
+const classifierContractVersion = 1
+
 function getAiClassifierConfig() {
   var props =
     typeof PropertiesService !== 'undefined' &&
@@ -124,6 +127,8 @@ function getAiClassifierConfig() {
     processedLabel: processedLabel,
     retryLabel: retryLabel,
     manualReviewLabel: manualReviewLabel,
+    // The owner's own search, for SCOPE_PRESET=custom. Empty when it is not set.
+    customUnprocessedQuery: getProp('UNPROCESSED_QUERY') || '',
     unprocessedQuery:
       getProp('UNPROCESSED_QUERY') ||
       'label:' +
@@ -162,5 +167,9 @@ function getClassifierConfig() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { getAiClassifierConfig, getClassifierConfig }
+  module.exports = {
+    classifierContractVersion,
+    getAiClassifierConfig,
+    getClassifierConfig,
+  }
 }

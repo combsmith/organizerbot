@@ -71,6 +71,12 @@ function normalizeDrivePropValue_(propKey, rawValue) {
 // sync helpers live only in gitHubSync.gs (a second copy here was silently
 // shadowed at runtime). Node/Jest has no shared scope, so load them explicitly.
 if (typeof module !== 'undefined' && typeof require === 'function') {
+  var classifierSafetyModule_ = require('./safety.gs')
+  var classifierConfigModule_ = require('./config.gs')
+  var safetyStartRun = classifierSafetyModule_.safetyStartRun
+  var safetyOptIn = classifierSafetyModule_.safetyOptIn
+  var safetyMayAct = classifierSafetyModule_.safetyMayAct
+  var safetyUnmatchedLabels = classifierSafetyModule_.safetyUnmatchedLabels
   var gitHubSyncModule_ = require('./gitHubSync.gs')
   var RULE6_PATTERNS = gitHubSyncModule_.RULE6_PATTERNS
   var assertClean_ = gitHubSyncModule_.assertClean_
@@ -1334,11 +1340,15 @@ function setGmailCategoryTab(thread, targetCategory, gmailService) {
 
 /**
  * Removes any pre-existing conflicting Core Domain labels, Sub-Labels, legacy flat labels,
- * and redundant 'Retention/Permanent' tags to enforce a strict, clean label budget.
+ * and, on an existing install, redundant 'Retention/Permanent' tags to enforce a
+ * strict, clean label budget. A new install keeps every 'Retention/*' label.
  */
 function cleanConflictingLabels(thread, targetDomain, targetSubLabel, config) {
   if (!thread || typeof thread.getLabels !== 'function') return
   try {
+    var run = startClassifierRun_(config)
+    if (!run) return
+    var isExistingInstall = run.safetySettings.mode === 'legacy'
     var existingLabels = thread.getLabels() || []
     var canonicalDomains = (config && config.canonicalDomains) || []
 
@@ -1376,12 +1386,12 @@ function cleanConflictingLabels(thread, targetDomain, targetSubLabel, config) {
         typeof lObj.getName === 'function' ? lObj.getName() : String(lObj)
 
       // 1. Strip redundant Retention/Permanent (Inverted Model: blank = permanent)
-      if (lName === 'Retention/Permanent') {
+      if (isExistingInstall && lName === 'Retention/Permanent') {
         removeLabelSafe(lObj, 'Stripped Retention/Permanent: ' + lName)
         continue
       }
 
-      // 2. Protect valid short-lived retention expiration tags
+      // 2. Keep all other retention tags
       if (lName.indexOf('Retention/') === 0) {
         continue
       }
@@ -2565,6 +2575,8 @@ function deterministicRuleClassify_(sender, subject, snippet, thread, config) {
  * @returns {Object[]} Array of result objects describing outcome per thread
  */
 function processThreadBatch(threads, config, services) {
+  config = startClassifierRun_(config, services)
+  if (!config) return []
   threads = sortThreadsByLastMessageDate_(threads)
   const processedLabel = ensureGmailLabel(
     config.processedLabel,
@@ -3489,7 +3501,14 @@ function auditEmailClassifications(customConfig, customServices) {
     '[auditEmailClassifications] Starting daily classification audit sweep...'
   )
   const services = customServices || {}
-  const config = resolveEffectiveConfig_(customConfig)
+  const config = startClassifierRun_(customConfig, services)
+  if (!config) {
+    return auditClassifications(
+      [],
+      resolveEffectiveConfig_(customConfig),
+      services
+    )
+  }
   const gmail =
     services.GmailApp || (typeof GmailApp !== 'undefined' ? GmailApp : null)
   const lookback = config.auditLookbackDays || 2
@@ -3591,11 +3610,14 @@ function auditEmailClassifications(customConfig, customServices) {
 
 /**
  * Sets up a weekly cloud trigger to run purgeExpiredEmailsByRetentionPolicy every Sunday at 1:00 AM.
+ * On a new install this is the only function that installs the purge. The purge
+ * trashes nothing until RETENTION_PURGE_ENABLED is true.
  */
 function setupWeeklyRetentionTrigger(services) {
   const scriptApp =
     services?.ScriptApp || (typeof ScriptApp !== 'undefined' ? ScriptApp : null)
   if (!scriptApp) return
+  if (!beginSafetyCheck_(services).ok) return
   const triggers = scriptApp.getProjectTriggers() || []
   for (let i = 0; i < triggers.length; i++) {
     if (
@@ -3624,6 +3646,7 @@ function setupDailyAuditTrigger(services) {
   const scriptApp =
     services?.ScriptApp || (typeof ScriptApp !== 'undefined' ? ScriptApp : null)
   if (!scriptApp) return
+  if (!beginSafetyCheck_(services).ok) return
   const triggers = scriptApp.getProjectTriggers() || []
   for (let i = 0; i < triggers.length; i++) {
     if (triggers[i].getHandlerFunction() === 'auditEmailClassifications') {
@@ -3650,6 +3673,7 @@ function setupFourHourAuditTrigger(services) {
   const scriptApp =
     services?.ScriptApp || (typeof ScriptApp !== 'undefined' ? ScriptApp : null)
   if (!scriptApp) return
+  if (!beginSafetyCheck_(services).ok) return
   const triggers = scriptApp.getProjectTriggers() || []
   for (let i = 0; i < triggers.length; i++) {
     if (triggers[i].getHandlerFunction() === 'auditEmailClassifications') {
@@ -3675,6 +3699,9 @@ function stopAllTriggers(services) {
   const scriptApp =
     services?.ScriptApp || (typeof ScriptApp !== 'undefined' ? ScriptApp : null)
   if (!scriptApp) return
+  // The triggers show that this is an existing install, so its mode is saved
+  // first. An emergency stop works with an invalid mode or mixed files too.
+  if (beginSafetyCheck_(services).reason === 'error') return
   const triggers = scriptApp.getProjectTriggers() || []
   for (let i = 0; i < triggers.length; i++) {
     scriptApp.deleteTrigger(triggers[i])
@@ -3683,18 +3710,24 @@ function stopAllTriggers(services) {
 }
 
 /**
- * Creates an automatic Cloud Trigger that runs email classification every 5 minutes 24/7.
+ * Creates an automatic Cloud Trigger that runs email classification every 5 minutes 24/7,
+ * and the daily audit. An existing install also gets the weekly purge, as before.
+ * On a new install setupWeeklyRetentionTrigger() installs that separately, and a
+ * purge trigger that is already there is left alone.
  */
 function setupFiveMinuteTrigger(services) {
   const scriptApp =
     services?.ScriptApp || (typeof ScriptApp !== 'undefined' ? ScriptApp : null)
   if (!scriptApp) return
-  // Only remove triggers owned by this module; preserve unrelated project triggers.
+  const { ok, mode } = beginSafetyCheck_(services)
+  if (!ok) return
+  const includesPurge = mode === 'legacy'
+  // Only remove triggers this function creates again; preserve all others.
   const ownedHandlers = [
     'processEmailsWithAiClassifier',
-    'purgeExpiredEmailsByRetentionPolicy',
     'auditEmailClassifications',
   ]
+  if (includesPurge) ownedHandlers.push('purgeExpiredEmailsByRetentionPolicy')
   const existing = scriptApp.getProjectTriggers() || []
   for (let i = 0; i < existing.length; i++) {
     if (ownedHandlers.indexOf(existing[i].getHandlerFunction()) !== -1) {
@@ -3706,10 +3739,12 @@ function setupFiveMinuteTrigger(services) {
     .timeBased()
     .everyMinutes(5)
     .create()
-  setupWeeklyRetentionTrigger(services)
+  if (includesPurge) setupWeeklyRetentionTrigger(services)
   setupDailyAuditTrigger(services)
   console.log(
-    '[setupFiveMinuteTrigger] Successfully established 5-minute recurring cloud trigger, weekly retention trigger, and daily audit trigger.'
+    includesPurge
+      ? '[setupFiveMinuteTrigger] Successfully established 5-minute recurring cloud trigger, weekly retention trigger, and daily audit trigger.'
+      : '[setupFiveMinuteTrigger] Successfully established 5-minute recurring cloud trigger and daily audit trigger. The weekly purge is optional: see setupWeeklyRetentionTrigger().'
   )
 }
 
@@ -6254,6 +6289,14 @@ function extractZipArchiveToSubfolder(
  * @returns {Array} Array of extracted file summaries
  */
 function unzipExistingDriveArchive(fileIdOrName, targetFolder, services) {
+  const run = startClassifierRun_(null, services)
+  if (!run || run.safetySettings.saveAttachments !== true) {
+    console.log(
+      '[unzipExistingDriveArchive] Nothing was saved. Saving needs ' +
+        'SAVE_ATTACHMENTS=true and valid settings.'
+    )
+    return []
+  }
   const drive =
     services?.DriveApp || (typeof DriveApp !== 'undefined' ? DriveApp : null)
   if (!drive && !targetFolder) {
@@ -6329,6 +6372,14 @@ function persistCanonicalAttachmentsToDrive(
   config,
   services
 ) {
+  const run = startClassifierRun_(config, services)
+  if (!run || run.safetySettings.saveAttachments !== true) {
+    console.log(
+      '[persistCanonicalAttachmentsToDrive] SAVE_ATTACHMENTS is off; skipping attachment persistence.'
+    )
+    return []
+  }
+
   // STRICT NON-CANONICAL GATE: If email has no canonical domain, ignore attachments completely!
   if (!isCanonicalClassification(classification, config)) {
     console.log(
@@ -6700,7 +6751,7 @@ function isSubLabelOfDomain_(label, domain) {
  * checks/applies native [AI_INDEXED] description tags, and optionally backfills missing files.
  *
  * @param {Object} [options] - Execution options
- * @param {boolean} [options.dryRun=true] - If true, only reports discrepancies; if false, uploads missing attachments and tags them.
+ * @param {boolean} [options.dryRun=true] - If true, only reports discrepancies; if false, uploads missing attachments and tags them. Always true while SAVE_ATTACHMENTS is off.
  * @param {string} [options.query] - Custom search query (defaults to searching canonical domain labels with attachments).
  * @param {number} [options.maxThreads=50] - Maximum threads to inspect in this batch.
  * @param {Object} [config] - Classifier configuration (defaults to getAiClassifierConfig()).
@@ -6709,10 +6760,17 @@ function isSubLabelOfDomain_(label, domain) {
  */
 function auditAndBackfillCanonicalAttachments(options, config, services) {
   const opts = options || {}
-  const isDryRun = opts.dryRun !== false
   const maxThreads = opts.maxThreads || 50
 
-  const cfg = resolveEffectiveConfig_(config)
+  const run = startClassifierRun_(config, services)
+  const cfg = run || resolveEffectiveConfig_(config)
+  const savesAttachments = run?.safetySettings.saveAttachments === true
+  const isDryRun = opts.dryRun !== false || !savesAttachments
+  if (run && !savesAttachments && opts.dryRun === false) {
+    console.warn(
+      '[auditAndBackfillCanonicalAttachments] SAVE_ATTACHMENTS is off; only reporting what is missing.'
+    )
+  }
   const canonicalDomains = cfg.canonicalDomains || [
     '01_Household',
     '02_Finance_Legal',
@@ -6766,10 +6824,13 @@ function auditAndBackfillCanonicalAttachments(options, config, services) {
           ' OR ' + canonicalSubLabelTerms.join(' OR ') + ')'
         )
       : defaultCanonicalQuery
-  const searchQuery = opts.query || defaultQuery
+  // The owner's own query is used as it is. The built-in one follows the scope.
+  const scope = run && !opts.query ? resolveMailScope_(run, gmail) : null
+  const searchQuery =
+    opts.query || (scope && withinMailScope_(defaultQuery, scope))
 
   let threads = []
-  if (typeof gmail.search === 'function') {
+  if (run && searchQuery && typeof gmail.search === 'function') {
     threads = sortThreadsByLastMessageDate_(
       gmail.search(searchQuery, 0, maxThreads) || []
     )
@@ -7202,6 +7263,259 @@ function resolveEffectiveConfig_(customConfig) {
     : {}
 }
 
+// ---------------------------------------------------------------------------
+// Adoption safety (docs/adr/0002-adoption-safety-contract.md)
+// ---------------------------------------------------------------------------
+
+const CLASSIFIER_CONTRACT_VERSION_ = 1
+
+// Put on a thread that would have been trashed while TRASH_ENABLED is off.
+const CLASSIFIER_HOLD_LABEL_ = 'OrganizerBot/Review (classifier)'
+
+const CLASSIFIER_SAFETY_TOOL_ = {
+  triggers: {
+    processEmailsWithAiClassifier: { everyMinutes: 5 },
+    purgeExpiredEmailsByRetentionPolicy: { onWeekDay: 'SUNDAY', atHour: 1 },
+    auditEmailClassifications: { everyDays: 1, atHour: 6 },
+  },
+  // Only the tool itself writes these, so they show that it has run before.
+  traceProperties: [
+    'GEMINI_BACKOFF_UNTIL',
+    'GEMINI_BACKOFF_FAILURES',
+    'SECONDARY_SWEEP_OFFSET',
+    'AUDIT_CLASSIFICATIONS_OFFSET',
+    'RETENTION_PURGE_OFFSET',
+    'GITHUB_SYNC_LAST_STATUS',
+  ],
+  tracePropertyPrefixes: [],
+  settings: [
+    'DRY_RUN',
+    'TRASH_ENABLED',
+    'PROTECTED_SENDERS',
+    'PROTECTED_LABELS',
+    'RETENTION_PURGE_ENABLED',
+    'SAVE_ATTACHMENTS',
+    'SCOPE_PRESET',
+    'SCOPE_TEST_LABEL',
+  ],
+}
+
+/** The contract versions of the other files, undefined for a missing one. */
+function loadedContractVersions_() {
+  // Node only: in Apps Script the files share one scope and nothing is required.
+  if (classifierSafetyModule_) {
+    return [
+      classifierSafetyModule_.safetyContractVersion,
+      classifierConfigModule_.classifierContractVersion,
+    ]
+  }
+  return [
+    typeof safetyContractVersion !== 'undefined'
+      ? safetyContractVersion
+      : undefined,
+    typeof classifierContractVersion !== 'undefined'
+      ? classifierContractVersion
+      : undefined,
+  ]
+}
+
+/** What the shared safety code needs to know about this project. */
+function classifierInstall_(services) {
+  return {
+    services: {
+      PropertiesService:
+        services?.PropertiesService ||
+        (typeof PropertiesService !== 'undefined' ? PropertiesService : null),
+      ScriptApp:
+        services?.ScriptApp ||
+        (typeof ScriptApp !== 'undefined' ? ScriptApp : null),
+      LockService: resolveLockService_(services),
+      Logger: console,
+    },
+    tool: CLASSIFIER_SAFETY_TOOL_,
+    startingSettings:
+      typeof SAFETY_STARTING_SETTINGS !== 'undefined'
+        ? SAFETY_STARTING_SETTINGS
+        : undefined,
+  }
+}
+
+/** False, with a log entry, when the project holds a mixed set of files. */
+function contractVersionsMatch_() {
+  const versions = loadedContractVersions_()
+  if (typeof safetySheetContractVersion !== 'undefined') {
+    versions.push(safetySheetContractVersion)
+  }
+  if (versions.every((version) => version === CLASSIFIER_CONTRACT_VERSION_)) {
+    return true
+  }
+  console.error(
+    '[contract-mismatch] Stopped, nothing was changed: the files of this ' +
+      'project are not from the same version. Replace code.gs, config.gs, ' +
+      'gitHubSync.gs and safety.gs together, and safety-sheet.gs if you have it.'
+  )
+  return false
+}
+
+/**
+ * Works out whether the install is new or existing and reads its settings.
+ * Every entry point does this before it writes anything or touches a trigger.
+ * When `ok` is false the reason is logged and the caller changes nothing.
+ */
+function beginSafetyCheck_(services) {
+  return contractVersionsMatch_()
+    ? safetyStartRun(classifierInstall_(services))
+    : { ok: false, reason: 'contract-mismatch', mode: null, settings: null }
+}
+
+/**
+ * The config for one run, with its safety settings as `safetySettings`, or null
+ * when the run must stop. A config that already has them is used as it is, so
+ * nested calls do not read the settings again in the middle of a run.
+ */
+function startClassifierRun_(customConfig, services) {
+  const config = resolveEffectiveConfig_(customConfig)
+  if (config.safetySettings) return config
+  const { ok, settings } = beginSafetyCheck_(services)
+  if (!ok) return null
+  const safetySettings = Object.assign({}, settings)
+  if (settings.scopePreset === 'new-mail') {
+    safetySettings.scopeStart = classifierInstall_(services)
+      .services.PropertiesService.getScriptProperties()
+      .getProperty('SAFETY_SCOPE_START')
+  }
+  return Object.assign({}, config, { safetySettings: safetySettings })
+}
+
+/**
+ * The mail a run may process (ADR decision 1): `query` is the main search, and
+ * `limit` is the condition for every other built-in search. An install without a
+ * preset has no limit. Returns null, with a log entry, when nothing may be
+ * processed.
+ */
+function resolveMailScope_(config, gmail) {
+  const settings = config.safetySettings
+  const preset = settings.scopePreset
+  if (preset === null) return { query: config.unprocessedQuery, limit: '' }
+
+  const nothing = function (why) {
+    console.warn('[mailScope] No mail is processed: ' + why)
+    return null
+  }
+  const ownQuery = config.customUnprocessedQuery || ''
+  const hasOwnQuery = ownQuery.trim() !== ''
+  if (preset === 'custom') {
+    return hasOwnQuery
+      ? { query: ownQuery, limit: '(' + ownQuery + ')' }
+      : nothing('SCOPE_PRESET is custom but UNPROCESSED_QUERY is empty.')
+  }
+  if (hasOwnQuery) {
+    console.warn(
+      '[mailScope] UNPROCESSED_QUERY is ignored because SCOPE_PRESET is ' +
+        preset +
+        '. Set SCOPE_PRESET to custom to use it. optIn() does that for an ' +
+        'existing install that has not opted in yet.'
+    )
+  }
+
+  const retry = 'label:' + gmailLabelSearchTerm_(config.retryLabel)
+  const notProcessed = '-label:' + gmailLabelSearchTerm_(config.processedLabel)
+  const notManualReview =
+    ' -label:' + gmailLabelSearchTerm_(config.manualReviewLabel)
+  if (preset === 'new-mail') {
+    if (!settings.scopeStart) {
+      return nothing('new-mail has no start time yet. Run optIn() to set it.')
+    }
+    const limit = 'after:' + settings.scopeStart
+    return {
+      query:
+        limit +
+        ' (' +
+        retry +
+        ' OR (in:inbox ' +
+        notProcessed +
+        '))' +
+        notManualReview,
+      limit: limit,
+    }
+  }
+  if (preset === 'test-label') {
+    if (!gmail) {
+      return nothing('GmailApp is not available.')
+    }
+    const name = settings.scopeTestLabel
+    if (!name || !gmail.getUserLabelByName(name)) {
+      return nothing('SCOPE_TEST_LABEL must name an existing Gmail label.')
+    }
+    const limit = 'label:' + gmailLabelSearchTerm_(name)
+    return {
+      query:
+        limit + ' (' + retry + ' OR ' + notProcessed + ')' + notManualReview,
+      limit: limit,
+    }
+  }
+  return nothing('SCOPE_PRESET is not valid.')
+}
+
+/** A built-in search, kept inside the scope of the run. */
+function withinMailScope_(query, scope) {
+  return scope.limit ? scope.limit + ' (' + query + ')' : query
+}
+
+/** Whether runs skip this thread because it waits for the owner's decision. */
+function isHeldBack_(labelNames, settings) {
+  return (
+    settings.trashEnabled === false &&
+    labelNames.indexOf(CLASSIFIER_HOLD_LABEL_) !== -1
+  )
+}
+
+/**
+ * The first `max` threads of a search that are not held back. The query runs as
+ * it is. Only when held threads take up places is it repeated without them. That
+ * search can still return a held thread, because a later reply does not carry
+ * the label, so it reads on until the page is full.
+ */
+function searchThreadsNotHeld_(gmail, query, max, settings) {
+  if (!gmail || typeof gmail.search !== 'function') return []
+  const isFree = function (thread) {
+    const labels =
+      typeof thread.getLabels === 'function' ? thread.getLabels() || [] : []
+    return !isHeldBack_(
+      labels.map((label) => label.getName()),
+      settings
+    )
+  }
+  const firstPage = gmail.search(query, 0, max) || []
+  if (settings.trashEnabled !== false || firstPage.every(isFree)) {
+    return firstPage
+  }
+  const notHeld =
+    '(' + query + ') -label:' + gmailLabelSearchTerm_(CLASSIFIER_HOLD_LABEL_)
+  const pageSize = 50
+  const maxInspected = 500
+  const found = []
+  let page = []
+  let offset = 0
+  do {
+    page = gmail.search(notHeld, offset, pageSize) || []
+    found.push(...page.filter(isFree))
+    offset += pageSize
+  } while (
+    found.length < max &&
+    page.length === pageSize &&
+    offset < maxInspected
+  )
+  return found.slice(0, max)
+}
+
+/** Switches an existing install to the safe defaults (ADR decision 1). */
+function optIn(services) {
+  return contractVersionsMatch_()
+    ? safetyOptIn(classifierInstall_(services))
+    : { ok: false, reason: 'contract-mismatch' }
+}
+
 /**
  * Extracts a numeric timestamp (ms) from a Gmail thread for deterministic sorting.
  *
@@ -7534,12 +7848,24 @@ function refreshSameFolderAttachmentsClassification_(
   })
 }
 
+/** What reclassifyThreadsByQuery returns when it may not look at any mail. */
+function emptyReclassifyReport_(query, dryRun) {
+  return {
+    query: query,
+    scanned: 0,
+    reclassified: 0,
+    dryRun: dryRun,
+    items: [],
+  }
+}
+
 function reclassifyThreadsByQuery(searchQuery, options, config, services) {
   const opts = Object.assign(
     { maxThreads: 20, dryRun: false, timeBudgetMs: 240000 },
     options || {}
   )
-  const cfg = resolveEffectiveConfig_(config)
+  const cfg = startClassifierRun_(config, services)
+  if (!cfg) return emptyReclassifyReport_(searchQuery, opts.dryRun)
   const gmail =
     (services && services.GmailApp) ||
     (typeof GmailApp !== 'undefined' ? GmailApp : null)
@@ -7753,7 +8079,11 @@ function reclassifyThreadsByQuery(searchQuery, options, config, services) {
       const drive =
         (services && services.DriveApp) ||
         (typeof DriveApp !== 'undefined' ? DriveApp : null)
-      if (drive && isCanonicalClassification(classification, cfg)) {
+      if (
+        drive &&
+        cfg.safetySettings.saveAttachments === true &&
+        isCanonicalClassification(classification, cfg)
+      ) {
         const newSubfolder = resolveTaxonomySubfolderName(
           newDomain,
           newSubLabel,
@@ -8073,7 +8403,9 @@ function revertAndQueueMissedCareerEmails(gmailApp, config) {
   const gmail = gmailApp || (typeof GmailApp !== 'undefined' ? GmailApp : null)
   if (!gmail || typeof gmail.search !== 'function') return []
 
-  const cfg = resolveEffectiveConfig_(config)
+  const cfg = startClassifierRun_(config)
+  const scope = cfg && resolveMailScope_(cfg, gmail)
+  if (!scope) return []
   const retryLabelName = cfg.retryLabel || 'AI/Needs-Retry'
   const processedLabelName = cfg.processedLabel || 'Processed'
 
@@ -8085,7 +8417,8 @@ function revertAndQueueMissedCareerEmails(gmailApp, config) {
 
   const modifiedThreadIds = []
   try {
-    const rawThreads = gmail.search(recoverySearch, 0, 20) || []
+    const rawThreads =
+      gmail.search(withinMailScope_(recoverySearch, scope), 0, 20) || []
     const threads = sortThreadsByLastMessageDate_(rawThreads)
     for (let i = 0; i < threads.length; i++) {
       const thread = threads[i]
@@ -8153,21 +8486,30 @@ function revertAndQueueMissedCareerEmails(gmailApp, config) {
  */
 function gmailLabelSearchTerm_(name) {
   const clean = String(name).replace(/"/g, '')
-  return /^[A-Za-z0-9_/-]+$/.test(clean) ? clean : '"' + clean + '"'
+  if (/^[A-Za-z0-9_/-]+$/.test(clean)) return clean
+  // In quotes, Gmail finds no label whose name has other punctuation, such as
+  // brackets or a comma. It does without quotes, with these written as dashes.
+  return /^[\p{L}\p{N}_/ .'&-]+$/u.test(clean)
+    ? '"' + clean + '"'
+    : clean.replace(/[\s&(){}|]/g, '-')
 }
 
 function runMissedEmailsSweep(config, services) {
   const gmail =
     (services && services.GmailApp) ||
     (typeof GmailApp !== 'undefined' ? GmailApp : null)
-  const cfg = resolveEffectiveConfig_(config)
+  const cfg = startClassifierRun_(config, services)
+  const scope = cfg && resolveMailScope_(cfg, gmail)
+  if (!scope) return emptyReclassifyReport_('', false)
   if (typeof revertAndQueueMissedCareerEmails === 'function') {
     revertAndQueueMissedCareerEmails(gmail, cfg)
   }
 
   // 1. Direct Priority Recovery: First sweep and reclassify career & employment contract emails
-  const careerQuery =
-    'newer_than:14d -category:promotions -category:social -category:forums (subject:"Employment Agreement" OR subject:"Employment Contract" OR subject:"Offer Letter" OR subject:"Job Offer")'
+  const careerQuery = withinMailScope_(
+    'newer_than:14d -category:promotions -category:social -category:forums (subject:"Employment Agreement" OR subject:"Employment Contract" OR subject:"Offer Letter" OR subject:"Job Offer")',
+    scope
+  )
   console.log('[runMissedEmailsSweep] Priority career sweep: ' + careerQuery)
   reclassifyThreadsByQuery(
     careerQuery,
@@ -8177,12 +8519,14 @@ function runMissedEmailsSweep(config, services) {
   )
 
   // 2. Secondary General Recovery: Sweep other unclassified threads
-  const query =
+  const query = withinMailScope_(
     'label:' +
-    gmailLabelSearchTerm_(cfg.retryLabel || 'AI/Needs-Retry') +
-    ' OR (newer_than:14d -label:' +
-    gmailLabelSearchTerm_(cfg.processedLabel || 'Processed') +
-    ' -label:AI/Manual-Review)'
+      gmailLabelSearchTerm_(cfg.retryLabel || 'AI/Needs-Retry') +
+      ' OR (newer_than:14d -label:' +
+      gmailLabelSearchTerm_(cfg.processedLabel || 'Processed') +
+      ' -label:AI/Manual-Review)',
+    scope
+  )
   console.log('[runMissedEmailsSweep] Sweeping query: ' + query)
   return reclassifyThreadsByQuery(
     query,
@@ -8196,9 +8540,14 @@ function runMissedEmailsSweep(config, services) {
  * Convenience runner to audit historical threads matching a query in dry-run mode.
  */
 function runRealignmentAudit(query, options, config, services) {
+  const cfg = startClassifierRun_(config, services)
+  if (!cfg) return emptyReclassifyReport_(query, options?.dryRun !== false)
   const gmail =
     (services && services.GmailApp) ||
     (typeof GmailApp !== 'undefined' ? GmailApp : null)
+  // The owner's own query is used as it is. The built-in one follows the scope.
+  const scope = query ? { limit: '' } : resolveMailScope_(cfg, gmail)
+  if (!scope) return emptyReclassifyReport_(query, options?.dryRun !== false)
   let searchQuery = query
 
   if (!searchQuery && gmail && typeof gmail.getUserLabels === 'function') {
@@ -8234,9 +8583,9 @@ function runRealignmentAudit(query, options, config, services) {
   }
 
   return reclassifyThreadsByQuery(
-    searchQuery,
+    withinMailScope_(searchQuery, scope),
     Object.assign({ maxThreads: 25, dryRun: true }, options || {}),
-    config,
+    cfg,
     services
   )
 }
@@ -8252,10 +8601,17 @@ function runRealignmentAudit(query, options, config, services) {
  */
 function sweepAllUnreadInboxEmails(options, customConfig, customServices) {
   const opts = Object.assign({ maxThreads: 50, dryRun: false }, options || {})
+  const query = 'in:inbox is:unread -is:starred -from:me'
+  const config = startClassifierRun_(customConfig, customServices)
+  const gmail =
+    customServices?.GmailApp ||
+    (typeof GmailApp !== 'undefined' ? GmailApp : null)
+  const scope = config && resolveMailScope_(config, gmail)
+  if (!scope) return emptyReclassifyReport_(query, opts.dryRun)
   return reclassifyThreadsByQuery(
-    'in:inbox is:unread -is:starred -from:me',
+    withinMailScope_(query, scope),
     opts,
-    customConfig,
+    config,
     customServices
   )
 }
@@ -8348,13 +8704,25 @@ function isWholeThreadRetentionEligible_(thread, services) {
 /**
  * Automatically purges emails older than their category retention policy (2 years for Promotions/Social/Forums).
  * Core household domains (01_Household - 07_Community_NonProfit), Primary, Updates, Starred, and User Replied/Sent threads are 100% EXEMPT.
+ * It does nothing while RETENTION_PURGE_ENABLED is off, and trashes nothing while
+ * DRY_RUN is on or TRASH_ENABLED is off.
  */
 function purgeExpiredEmailsByRetentionPolicy(customConfig, customServices) {
   console.log(
     '[purgeExpiredEmailsByRetentionPolicy] Starting weekly category retention cleanup...'
   )
   const services = customServices || {}
-  const config = resolveEffectiveConfig_(customConfig)
+  const config = startClassifierRun_(customConfig, services)
+  if (!config) return { trashedCount: 0, exemptedCount: 0 }
+  const settings = config.safetySettings
+  const isLive = settings.dryRun === false && settings.trashEnabled === true
+  if (settings.retentionPurgeEnabled !== true || !isLive) {
+    console.log(
+      '[purgeExpiredEmailsByRetentionPolicy] Nothing was done. The purge needs ' +
+        'RETENTION_PURGE_ENABLED=true, DRY_RUN=false and TRASH_ENABLED=true.'
+    )
+    return { trashedCount: 0, exemptedCount: 0 }
+  }
 
   const gmail =
     services.GmailApp || (typeof GmailApp !== 'undefined' ? GmailApp : null)
@@ -8363,6 +8731,10 @@ function purgeExpiredEmailsByRetentionPolicy(customConfig, customServices) {
       '[purgeExpiredEmailsByRetentionPolicy] GmailApp service is missing.'
     )
     return { trashedCount: 0, exemptedCount: 0 }
+  }
+  // Logs each protected label that matches no label in Gmail.
+  if (settings.protectedLabels.length > 0) {
+    safetyUnmatchedLabels(settings, gmail, console)
   }
 
   // Explicitly exclude threads sent by user or containing user replies
@@ -8462,6 +8834,15 @@ function purgeExpiredEmailsByRetentionPolicy(customConfig, customServices) {
           isExempt = true
         }
 
+        // Safety Shield 4: PROTECTED_SENDERS and PROTECTED_LABELS
+        if (
+          !isExempt &&
+          !safetyMayAct({ action: 'trash', settings: settings, thread: thread })
+            .allowed
+        ) {
+          isExempt = true
+        }
+
         if (!isExempt) {
           if (typeof thread.moveToTrash === 'function') {
             thread.moveToTrash()
@@ -8475,7 +8856,7 @@ function purgeExpiredEmailsByRetentionPolicy(customConfig, customServices) {
               ? thread.getFirstMessageSubject()
               : thread.getId()
           console.log(
-            '[purgeExpiredEmailsByRetentionPolicy] Exempted thread from trash (contains core domain label or user reply): ' +
+            '[purgeExpiredEmailsByRetentionPolicy] Exempted thread from trash (protected, or contains core domain label or user reply): ' +
               subj
           )
         }
@@ -8587,7 +8968,15 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
     console.log(
       '[processEmailsWithAiClassifier] Starting AI semantic email processing...'
     )
-    const config = resolveEffectiveConfig_(customConfig)
+    const config = startClassifierRun_(customConfig, services)
+    if (!config) return
+    if (config.safetySettings.mode === 'safe') {
+      console.warn(
+        '[processEmailsWithAiClassifier] DRY_RUN, TRASH_ENABLED and the protected ' +
+          'lists apply only to the weekly purge so far. This run can label, ' +
+          'archive and trash mail.'
+      )
+    }
 
     if (!config.geminiApiKey) {
       console.error(
@@ -8610,7 +8999,14 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
     // filed job-board promos titled "Job Offer" and re-queued them each cycle
     // for 14 days. It now runs only from runMissedEmailsSweep.
 
-    const rawPrimaryThreads = gmail.search(config.unprocessedQuery, 0, 10) || []
+    const scope = resolveMailScope_(config, gmail)
+    if (!scope) return
+    const rawPrimaryThreads = searchThreadsNotHeld_(
+      gmail,
+      scope.query,
+      10,
+      config.safetySettings
+    )
     let threads = sortThreadsByLastMessageDate_(rawPrimaryThreads)
     console.log(
       '[processEmailsWithAiClassifier] Found ' +
@@ -8627,9 +9023,11 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
     let sweepRetainedCount = 0
     if (threads.length === 0) {
       // Secondary sweep: Look for unread unstarred inbox threads to realign non-Primary items
-      const sweepQuery =
+      const sweepQuery = withinMailScope_(
         'in:inbox is:unread -is:starred -from:me -label:' +
-        manualReviewLabelName
+          manualReviewLabelName,
+        scope
+      )
       const sweepProps =
         (services.PropertiesService &&
         typeof services.PropertiesService.getScriptProperties === 'function'
@@ -8779,6 +9177,7 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
         }
       }
       sweepRetainedCount++
+      if (isHeldBack_(threadLabels, config.safetySettings)) continue
 
       let classification = deterministicRuleClassify_(
         sender,
@@ -9255,5 +9654,6 @@ if (typeof module !== 'undefined' && module.exports) {
     recordGitHubSyncStatus_,
     isSubLabelExcludedFromNotes_,
     bindScriptOffsetCursor_,
+    optIn,
   }
 }

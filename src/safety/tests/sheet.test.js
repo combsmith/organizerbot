@@ -1675,7 +1675,10 @@ describe('in Apps Script', () => {
     'gmail-retention-policy',
     'drive-ai-ingester',
   ])('%s does not call the new code yet', (dir) => {
-    const names = Object.keys(sheet).filter((n) => /^safety/.test(n))
+    // Reading the version, to notice a mixed set of files, is not a call.
+    const names = Object.keys(sheet).filter(
+      (n) => /^safety/.test(n) && n !== 'safetySheetContractVersion'
+    )
     expect(names).toContain('safetyUndoRun')
     const code = fs
       .readdirSync(path.join(SRC, dir))

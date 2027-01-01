@@ -1,3 +1,7 @@
+jest.mock('../safety.gs', () =>
+  require('./helpers/existing-install')(jest.requireActual('../safety.gs'))
+)
+
 /**
  * Performance and Scalability Benchmark Test Suite for Gmail AI Classifier & GitHub Sync
  */

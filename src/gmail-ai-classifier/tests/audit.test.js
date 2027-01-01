@@ -1,3 +1,7 @@
+jest.mock('../safety.gs', () =>
+  require('./helpers/existing-install')(jest.requireActual('../safety.gs'))
+)
+
 const { auditClassifications, formatAuditDigest } = require('../src/index.js')
 
 describe('Gmail AI Classifier Audit System', () => {

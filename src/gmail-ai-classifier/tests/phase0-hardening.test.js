@@ -1,3 +1,7 @@
+jest.mock('../safety.gs', () =>
+  require('./helpers/existing-install')(jest.requireActual('../safety.gs'))
+)
+
 /**
  * Phase 0 hardening: word-bounded matching, field-scoped exclusions, shield
  * fixes, sharded note paths, marker idempotency and the 1 MB Contents API guard.

@@ -1,3 +1,7 @@
+jest.mock('../safety.gs', () =>
+  require('./helpers/existing-install')(jest.requireActual('../safety.gs'))
+)
+
 const {
   validateClassification,
   classifyEmailWithGemini,
