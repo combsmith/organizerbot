@@ -736,6 +736,35 @@ function safetyPlanItems(run, items) {
   return result
 }
 
+/**
+ * Marks the Plan rows that were worked out with other settings as out of date
+ * (ADR decision 6). Returns how many rows are out of date now.
+ */
+function safetyMarkPlanOutOfDate(run, rulesHash) {
+  try {
+    const tab = run.spreadsheet.getSheetByName('Plan')
+    if (!tab || tab.getLastRow() <= 1) return 0
+    return safetyWriteSheet(run.install, () => {
+      safetyCheckTitles(tab, safetySheetTitles)
+      const hashes = safetyReadCells(tab, safetySheetColumns.length, 1)
+      const rows = hashes.flatMap(([hash], i) =>
+        hash === rulesHash ? [] : [i + 2]
+      )
+      for (const block of safetyRowBlocks(rows)) {
+        const values = block.map(() => ['out of date'])
+        safetyWriteCells(tab, block[0], safetyStatusColumn, values)
+      }
+      return rows.length
+    })
+  } catch (error) {
+    run.install.services.Logger.log(
+      '[safety] Could not mark old rows in Plan. The next dry run tries again. ' +
+        safetyErrorText(error)
+    )
+    return 0
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Live run: record first, then change
 // ---------------------------------------------------------------------------
@@ -896,19 +925,16 @@ function safetyCompareEntries(a, b) {
   return a.runId < b.runId ? -1 : 1
 }
 
-/**
- * Every journal entry, of any run, for the items that `runId` changed. Cells are
- * read in full only for these, because a journal can be very large.
- */
-function safetyReadJournal(spreadsheet, runId) {
-  const tabs = safetyJournalTabs(spreadsheet).map((tab) => {
+/** The journal tabs, each with the cells that say which item a row is about. */
+function safetyReadJournalIndex(spreadsheet) {
+  return safetyJournalTabs(spreadsheet).map((tab) => {
     safetyCheckTitles(tab, safetySheetTitles)
     return { tab, index: safetyReadCells(tab, 1, safetyIndexColumns) }
   })
-  const ids = new Set()
-  for (const { index } of tabs) {
-    index.filter((c) => c[1] === runId).forEach((c) => ids.add(c[5]))
-  }
+}
+
+/** The entries for these item IDs, oldest first. */
+function safetyReadEntries(tabs, ids) {
   const entries = []
   for (const { tab, index } of tabs) {
     const rows = []
@@ -925,6 +951,27 @@ function safetyReadJournal(spreadsheet, runId) {
     }
   }
   return entries.sort(safetyCompareEntries)
+}
+
+/**
+ * Every journal entry, of any run, for the items that `runId` changed. Cells are
+ * read in full only for these, because a journal can be very large.
+ */
+function safetyReadJournal(spreadsheet, runId) {
+  const tabs = safetyReadJournalIndex(spreadsheet)
+  const ids = new Set()
+  for (const { index } of tabs) {
+    index.filter((c) => c[1] === runId).forEach((c) => ids.add(c[5]))
+  }
+  return safetyReadEntries(tabs, ids)
+}
+
+/** Every journal entry for these item IDs, oldest first, during a run. */
+function safetyFindEntries(run, itemIds) {
+  return safetyReadEntries(
+    safetyReadJournalIndex(run.spreadsheet),
+    new Set(itemIds)
+  )
 }
 
 function safetyBlockedBy(entry) {
@@ -1331,8 +1378,10 @@ if (typeof module !== 'undefined' && module.exports) {
     safetySheetServices,
     safetyOpenRun,
     safetyPlanItems,
+    safetyMarkPlanOutOfDate,
     safetyApplyChanges,
     safetyCloseRun,
+    safetyFindEntries,
     safetyUndoRun,
   }
 }

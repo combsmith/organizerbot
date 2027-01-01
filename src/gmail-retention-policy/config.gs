@@ -8,6 +8,10 @@
 
 function getRetentionConfig() {
   return {
+    // Marks a config.gs from after ADR 0002. Keep it in a new install. Do not add
+    // it to an older config.gs: it helps the tool tell the two apart.
+    safetyContract: 1,
+
     userAccountEmail:
       Session.getEffectiveUser().getEmail() || 'user@example.com',
 
@@ -84,6 +88,9 @@ function getRetentionConfig() {
     ],
 
     // Stage 2 Execution Rules
+    // On a new or opted-in install, every message of a thread must be older than
+    // the age in the query. If that age cannot be read from the query, add it to
+    // the rule as, for example, olderThan: '30d'.
     executionRules: [
       {
         tag: 'Retention/30-Days',
