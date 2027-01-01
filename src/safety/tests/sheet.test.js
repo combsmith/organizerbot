@@ -1475,6 +1475,164 @@ describe('overlapping runs', () => {
   })
 })
 
+describe('behaviour that is easy to break unnoticed', () => {
+  const retitle = (install) => {
+    spreadsheetOf(install)
+      .getSheetByName('Journal')
+      .getRange(1, 1, 1, COLUMNS.length)
+      .setValues([COLUMNS.map((t) => (t === 'Title' ? 'Renamed' : t))])
+  }
+
+  test.each([undefined, null, 'false'])(
+    'a dry run unless dryRun is exactly false (%s)',
+    (dryRun) => {
+      const install = classifier()
+      const { settings } = safety.safetyStartRun(install)
+      const { run } = sheet.safetyOpenRun(install, {
+        functionName: 'runIt',
+        settings: { ...settings, dryRun },
+      })
+      const change = { ...archive(install), apply: jest.fn() }
+      expect(sheet.safetyApplyChanges(run, [change])[0].status).toBe('skipped')
+      expect(change.apply).not.toHaveBeenCalled()
+    }
+  )
+
+  test('does not start an item when the pause flag stops being readable', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const change = { ...archive(install), apply: jest.fn() }
+    const script = install.services.PropertiesService.getScriptProperties()
+    const original = script.getProperty.bind(script)
+    let reads = 0
+    jest.spyOn(script, 'getProperty').mockImplementation((key) => {
+      if (key === 'SAFETY_PAUSED' && ++reads > 1) {
+        throw new Error('Properties are down')
+      }
+      return original(key)
+    })
+    expect(sheet.safetyApplyChanges(run, [change])[0].status).toBe('skipped')
+    expect(change.apply).not.toHaveBeenCalled()
+    expect(rowsOf(install, 'Journal')[0].Status).toBe('undone')
+  })
+
+  test('undo stops after 5 minutes, before the 6-minute limit', () => {
+    const install = classifier()
+    const { runId } = liveRun(install, archive(install), archive(install, 't2'))
+    const { get } = install.services.Gmail.Users.Threads
+    const original = get.getMockImplementation()
+    get.mockImplementationOnce((...args) => {
+      now += 5.5 * 60 * 1000
+      return original(...args)
+    })
+    expect(undo(install, runId).reason).toBe('out-of-time')
+  })
+
+  test('a later change that was already undone does not block', () => {
+    const install = classifier()
+    const first = liveRun(install, archive(install))
+    const second = liveRun(install, addBills(install))
+    expect(undo(install, second.runId).undone).toBe(1)
+    // The owner then adds the same label by hand.
+    install.services.Gmail.__modifyThread('t1', ['L1'], [])
+    expect(undo(install, first.runId)).toMatchObject({ undone: 1, left: 0 })
+  })
+
+  test('asks Google for everything undo needs', () => {
+    const mail = classifier()
+    liveRun(mail, archive(mail))
+    expect(mail.services.Gmail.Users.Threads.get).toHaveBeenCalledWith(
+      'me',
+      't1',
+      expect.objectContaining({ format: 'metadata' })
+    )
+    const drive = ingester()
+    const { runId } = liveRun(drive, fileChange(drive, { name: 'new.pdf' }))
+    undo(drive, runId)
+    const { get, update } = drive.services.Drive.Files
+    for (const [, options] of get.mock.calls) {
+      expect(options.supportsAllDrives).toBe(true)
+      expect(options.fields.split(',')).toEqual(
+        expect.arrayContaining([
+          'name',
+          'parents',
+          'trashed',
+          'description',
+          'properties',
+        ])
+      )
+    }
+    expect(update.mock.calls[0][3]).toMatchObject({ supportsAllDrives: true })
+  })
+
+  test('recognises a missing item by its error code', () => {
+    const install = classifier()
+    const { runId } = liveRun(install, archive(install))
+    install.services.Gmail.Users.Threads.get.mockImplementation(() => {
+      throw Object.assign(new Error('Gone'), { details: { code: 404 } })
+    })
+    expect(undo(install, runId)).toMatchObject({ notUndone: 1, left: 0 })
+  })
+
+  test('undo changes nothing when the Journal titles were edited', () => {
+    const install = classifier()
+    const { runId } = liveRun(install, archive(install))
+    retitle(install)
+    expect(undo(install, runId).ok).toBe(false)
+    expect(labelIds(install, 't1')[0]).not.toContain('INBOX')
+  })
+
+  test('saves no status when the Journal titles were edited', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const change = archive(install)
+    const { apply } = change
+    change.apply = () => {
+      apply()
+      retitle(install)
+    }
+    sheet.safetyApplyChanges(run, [change])
+    expect(rowsOf(install, 'Journal')[0].Status).toBe('pending')
+    expect(install.logText()).toContain('could not be saved')
+  })
+
+  test('prunes nothing when the Journal titles were edited', () => {
+    const install = classifier()
+    liveRun(install, archive(install))
+    retitle(install)
+    now += 40 * DAY_MS
+    openRun(install)
+    expect(rowsOf(install, 'Journal')).toHaveLength(1)
+  })
+
+  test('keeps an entry for the whole 30 days', () => {
+    const install = classifier()
+    const { runId } = liveRun(install, archive(install))
+    now += 29.5 * DAY_MS
+    openRun(install)
+    expect(rowsOf(install, 'Journal')).toHaveLength(1)
+    expect(undo(install, runId).undone).toBe(1)
+  })
+
+  test('escapes a title that starts with +', () => {
+    const mail = mailbox()
+    mail.threads.t1[0].subject = '+1+1'
+    const install = classifier({ mail })
+    liveRun(install, archive(install))
+    expect(rowsOf(install, 'Journal')[0].Title).toBe("'+1+1")
+  })
+
+  test('removeLabels takes only labels of the owner', () => {
+    const install = classifier()
+    liveRun(
+      install,
+      threadChange(install, 't1', { removeLabels: ['INBOX', 'No such label'] })
+    )
+    const prior = JSON.parse(rowsOf(install, 'Journal')[0]['Prior state'])
+    expect(prior.remove).toEqual([])
+  })
+})
+
 describe('in Apps Script', () => {
   const SRC = path.resolve(__dirname, '../..')
 
