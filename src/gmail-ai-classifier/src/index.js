@@ -7178,6 +7178,9 @@ function resolveMailScope_(config, gmail) {
     }
   }
   if (preset === 'test-label') {
+    if (!gmail) {
+      return nothing('GmailApp is not available.')
+    }
     const name = settings.scopeTestLabel
     if (!name || !gmail.getUserLabelByName(name)) {
       return nothing('SCOPE_TEST_LABEL must name an existing Gmail label.')
@@ -7212,6 +7215,7 @@ function isHeldBack_(labelNames, settings) {
  * the label, so it reads on until the page is full.
  */
 function searchThreadsNotHeld_(gmail, query, max, settings) {
+  if (!gmail || typeof gmail.search !== 'function') return []
   const isFree = function (thread) {
     const labels =
       typeof thread.getLabels === 'function' ? thread.getLabels() || [] : []
@@ -7227,6 +7231,7 @@ function searchThreadsNotHeld_(gmail, query, max, settings) {
   const notHeld =
     '(' + query + ') -label:' + gmailLabelSearchTerm_(CLASSIFIER_HOLD_LABEL_)
   const pageSize = 50
+  const maxInspected = 500
   const found = []
   let page = []
   let offset = 0
@@ -7234,7 +7239,11 @@ function searchThreadsNotHeld_(gmail, query, max, settings) {
     page = gmail.search(notHeld, offset, pageSize) || []
     found.push(...page.filter(isFree))
     offset += pageSize
-  } while (found.length < max && page.length === pageSize)
+  } while (
+    found.length < max &&
+    page.length === pageSize &&
+    offset < maxInspected
+  )
   return found.slice(0, max)
 }
 
