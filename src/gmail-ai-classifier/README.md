@@ -146,7 +146,16 @@ To stop it, set `RETENTION_PURGE_ENABLED` to `false`.
 
 ### Updating and opting in
 
-**Updating.** Replace `code.gs`, `config.gs`, `gitHubSync.gs` and `safety.gs` together. With a mixed set of files every run stops and logs `[contract-mismatch]`. If your install has triggers, nothing else changes. If you only ever run the script by hand, set `SAFETY_DEFAULTS` to `legacy` **before** you update, or the script may take it for a new install.
+**Updating.** Do this in order, because the contract check exists only in the new code. While older code is installed, a trigger that fires ignores the new scope and purge settings. It can classify mail outside your configured scope or run an existing purge.
+
+1. Write down which triggers the project has, then run `stopAllTriggers()` to remove them.
+2. Wait for any run that is still in progress to finish (check **Executions** in the Apps Script editor).
+3. Replace `code.gs`, `config.gs`, `gitHubSync.gs` and `safety.gs` together, and check that all four are the new versions. A mixed set may stop runs with `[contract-mismatch]`, but do not rely on that.
+4. Restore only the triggers you want, with `setupFiveMinuteTrigger()` (and `setupWeeklyRetentionTrigger()` if you use the purge).
+
+If you only ever run the script by hand, set `SAFETY_DEFAULTS` to `legacy` **before** you update, or the script may take it for a new install.
+
+**Rolling back.** Older code ignores the scope and purge settings described here. Remove the triggers first, as in step 1, and leave them removed unless you accept the old behaviour: it works through your whole inbox and can run the purge.
 
 **Opting in.** Run `optIn()` once to give an existing install the new defaults. Settings you have already set keep their values:
 
