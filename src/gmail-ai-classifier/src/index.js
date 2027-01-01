@@ -8236,7 +8236,12 @@ function revertAndQueueMissedCareerEmails(gmailApp, config) {
  */
 function gmailLabelSearchTerm_(name) {
   const clean = String(name).replace(/"/g, '')
-  return /^[A-Za-z0-9_/-]+$/.test(clean) ? clean : '"' + clean + '"'
+  if (/^[A-Za-z0-9_/-]+$/.test(clean)) return clean
+  // In quotes, Gmail finds no label whose name has other punctuation, such as
+  // brackets or a comma. It does without quotes, with these written as dashes.
+  return /^[\p{L}\p{N}_/ .'&-]+$/u.test(clean)
+    ? '"' + clean + '"'
+    : clean.replace(/[\s&(){}|]/g, '-')
 }
 
 function runMissedEmailsSweep(config, services) {

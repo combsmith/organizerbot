@@ -31,6 +31,8 @@ const TODAYS_QUERY =
   'label:AI/Needs-Retry OR (in:inbox -label:Processed -label:AI/Manual-Review) ' +
   'OR (newer_than:14d -label:Processed -label:AI/Manual-Review -from:me)'
 const HOLD_LABEL = 'OrganizerBot/Review (classifier)'
+// Gmail finds no label when a name with brackets is in quotes.
+const HOLD_LABEL_TERM = 'OrganizerBot/Review--classifier-'
 
 const FINANCE = {
   canonicalDomain: '02_Finance_Legal',
@@ -456,6 +458,26 @@ describe.each(COPIES)('%s', (_name, mod) => {
       ])
     })
 
+    // What a search in a real Gmail account found, for each kind of name.
+    test.each([
+      ['Try-me/First_1', 'Try-me/First_1'],
+      ["Mom's & Dad's café v1.2", '"Mom\'s & Dad\'s café v1.2"'],
+      ['Review (me)', 'Review--me-'],
+      ['Bills & fees (old, paid)', 'Bills---fees--old,-paid-'],
+      ['Work: now', 'Work:-now'],
+      ['One+two', 'One+two'],
+      ['[Team]', '[Team]'],
+    ])('the label %s is searched as %s', (name, term) => {
+      const account = openAccount({
+        properties: { ...TEST_LABEL, SCOPE_TEST_LABEL: name },
+        gmailLabels: [name],
+      })
+      expect(scopes(account)[0]).toBe(
+        `label:${term} (label:AI/Needs-Retry OR -label:Processed) ` +
+          '-label:AI/Manual-Review'
+      )
+    })
+
     test('the presets use the configured label names', () => {
       const account = openAccount({
         properties: {
@@ -781,7 +803,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
       (threads, lateReplies = []) =>
       (query, offset, max) => {
         if (query.includes(UNREAD_INBOX)) return []
-        const found = query.includes(`-label:"${HOLD_LABEL}"`)
+        const found = query.includes(`-label:${HOLD_LABEL_TERM}`)
           ? // Gmail matches messages, so a reply without the label is found.
             [
               ...lateReplies,
@@ -805,7 +827,7 @@ describe.each(COPIES)('%s', (_name, mod) => {
       )
       expect(account.queries()).toEqual([
         NEW_MAIL_QUERY,
-        `(${NEW_MAIL_QUERY}) -label:"${HOLD_LABEL}"`,
+        `(${NEW_MAIL_QUERY}) -label:${HOLD_LABEL_TERM}`,
       ])
     })
 
