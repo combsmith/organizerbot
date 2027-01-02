@@ -187,6 +187,153 @@ describe('opening the review Sheet', () => {
   })
 })
 
+describe('rows worked out with other settings', () => {
+  const plan = (install, ...items) => {
+    const { run } = openRun(install)
+    sheet.safetyPlanItems(
+      run,
+      items.map(([id, rulesHash]) => ({
+        ...archive(install, id),
+        rulesHash,
+      }))
+    )
+    return run
+  }
+  const statuses = (install) =>
+    rowsOf(install, 'Plan').map((row) => [row['Item ID'], row.Status])
+  const dry = () => classifier({ properties: { DRY_RUN: 'true' } })
+
+  test('are marked as out of date until they are planned again', () => {
+    const install = dry()
+    const run = plan(install, ['t1', 'old'], ['t2', 'new'])
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(1)
+    expect(statuses(install)).toEqual([
+      ['t1', 'out of date'],
+      ['t2', 'planned'],
+    ])
+    plan(install, ['t1', 'new'])
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)
+    expect(statuses(install)[0]).toEqual(['t1', 'planned'])
+  })
+
+  test('an empty Plan has none', () => {
+    const { run } = openRun(dry())
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)
+  })
+
+  test('a Sheet that is busy is logged and left for the next run', () => {
+    const install = dry()
+    const run = plan(install, ['t1', 'old'])
+    install.userLock.available = false
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)
+    expect(statuses(install)).toEqual([['t1', 'planned']])
+    expect(install.logText()).toContain('Could not mark old rows')
+  })
+})
+
+test('a run can look up what the journal knows about an item', () => {
+  const install = classifier()
+  liveRun(install, archive(install, 't1'), archive(install, 't2'))
+  liveRun(install, addBills(install, 't1'))
+  const { run } = openRun(install)
+  const entries = sheet.safetyFindEntries(run, ['t1'])
+  expect(entries.map(({ id, status }) => [id, status])).toEqual([
+    ['t1', 'done'],
+    ['t1', 'done'],
+  ])
+  expect(JSON.parse(entries[1].after).labels).toContain('Bills')
+  expect(sheet.safetyFindEntries(run, ['t9'])).toEqual([])
+})
+
+describe('what a tool can read and leave out', () => {
+  const dry = () => classifier({ properties: { DRY_RUN: 'true' } })
+
+  test('a run can read what Plan knows about each item', () => {
+    const install = dry()
+    const { run } = openRun(install, 'preview')
+    expect(sheet.safetyReadPlan(run).items.size).toBe(0)
+    sheet.safetyPlanItems(run, [
+      {
+        ...archive(install),
+        fingerprint: 'f1',
+        aiResult: '{"a":1}',
+        rulesHash: 'r1',
+        note: 'Look',
+      },
+    ])
+    const { items, isFull } = sheet.safetyReadPlan(run)
+    expect(isFull).toBe(false)
+    expect([...items]).toEqual([
+      [
+        't1',
+        {
+          functionName: 'preview',
+          status: 'planned',
+          note: 'Look',
+          fingerprint: 'f1',
+          aiResult: '{"a":1}',
+          rulesHash: 'r1',
+        },
+      ],
+    ])
+  })
+
+  test('a failed item keeps the count of the tool and its rules hash', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    const item = { ...archive(install), fingerprint: 'f1', rulesHash: 'r1' }
+    sheet.safetyPlanItems(run, [item])
+    install.services.Gmail.Users.Threads.get.mockImplementationOnce(() => {
+      throw new Error('Gmail is down')
+    })
+    sheet.safetyPlanItems(run, [
+      { ...item, rulesHash: 'r2', failureNote: 'Attempt 1 of 3: ' },
+    ])
+    expect(rowsOf(install, 'Plan')).toMatchObject([
+      {
+        Status: 'failed',
+        Note: 'Attempt 1 of 3: Gmail is down',
+        Fingerprint: 'f1',
+        'Rules hash': 'r2',
+      },
+    ])
+  })
+
+  test('skipUnchanged leaves an item without a row only if nothing changes', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const same = {
+      ...threadChange(install, 't1', { addLabels: ['Newsletters'] }),
+      apply: jest.fn(),
+      skipUnchanged: true,
+    }
+    expect(sheet.safetyApplyChanges(run, [same])[0].status).toBe('done')
+    expect(same.apply).not.toHaveBeenCalled()
+    expect(rowsOf(install, 'Journal')).toEqual([])
+    // m2 is not in the inbox, m1 is: the thread still changes.
+    const part = { ...archive(install), skipUnchanged: true }
+    sheet.safetyApplyChanges(run, [part])
+    expect(rowsOf(install, 'Journal')).toHaveLength(1)
+  })
+
+  test('skipUnchanged works for files', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    const same = { ...fileChange(install, { name: 'scan.pdf' }) }
+    sheet.safetyApplyChanges(run, [{ ...same, skipUnchanged: true }])
+    expect(rowsOf(install, 'Journal')).toEqual([])
+  })
+
+  test('a run that only did what undo cannot reverse is listed too', () => {
+    const install = classifier()
+    const { run } = openRun(install)
+    sheet.safetyCloseRun(run, { note: 'Saved attachments' })
+    expect(rowsOf(install, 'Runs')).toMatchObject([
+      { 'Run ID': run.id, Note: 'Saved attachments' },
+    ])
+  })
+})
+
 describe('the plan of a dry run', () => {
   const dry = (options = {}) =>
     classifier({ properties: { DRY_RUN: 'true' }, ...options })
@@ -299,7 +446,7 @@ describe('the plan of a dry run', () => {
       },
     ])
     const second = openRun(install).run
-    const broken = { ...archive(install), fingerprint: 'fp2' }
+    const broken = { ...archive(install), fingerprint: 'fp1' }
     install.services.Gmail.Users.Threads.get.mockImplementationOnce(() => {
       throw new Error('Gmail is down')
     })
@@ -317,6 +464,33 @@ describe('the plan of a dry run', () => {
     expect(JSON.parse(rowsOf(install, 'Plan')[0].Before)).toMatchObject({
       inInbox: true,
     })
+  })
+
+  test('a failed read does not mix new settings with an old fingerprint', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    sheet.safetyPlanItems(run, [
+      {
+        ...archive(install),
+        fingerprint: 'fp1',
+        aiResult: '{"a":1}',
+        rulesHash: 'r1',
+      },
+    ])
+    install.services.Gmail.Users.Threads.get.mockImplementationOnce(() => {
+      throw new Error('Gmail is down')
+    })
+    sheet.safetyPlanItems(run, [
+      { ...archive(install), fingerprint: 'fp2', rulesHash: 'r2' },
+    ])
+    expect(rowsOf(install, 'Plan')).toMatchObject([
+      {
+        Status: 'failed',
+        Fingerprint: 'fp2',
+        'AI result': '',
+        'Rules hash': 'r2',
+      },
+    ])
   })
 
   test('records a status and note from the tool, and items it cannot read', () => {
@@ -645,6 +819,95 @@ describe('recording before changing', () => {
       Status: 'undone',
       Note: 'Not started, because it was changed since it was recorded',
     })
+  })
+
+  test('a change that says it was not started is not recorded as made', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    const stopped = {
+      ...fileChange(install, { name: 'b.pdf' }),
+      apply: () => {
+        throw Object.assign(new Error('Not started: paused'), {
+          isNotStarted: true,
+        })
+      },
+    }
+    const [result] = sheet.safetyApplyChanges(run, [stopped])
+    expect(result.status).toBe('skipped')
+    expect(rowsOf(install, 'Journal')).toMatchObject([
+      { Status: 'undone', Note: 'Not started: paused' },
+    ])
+    expect(install.services.Drive.__files.f1.name).toBe('scan.pdf')
+  })
+
+  test.each([
+    [
+      'the run stops',
+      () => {
+        throw Object.assign(new Error('Not started: out of time'), {
+          isNotStarted: true,
+        })
+      },
+      'Not started: out of time',
+    ],
+    [
+      'a pause that ends again',
+      (install) => safety.safetyPauseAll(install),
+      'Not started, because the tool was paused',
+    ],
+  ])('after %s the rest of the group is not even read', (_what, stop, note) => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const ids = ['x1', 'x2', 'x3', 'x4']
+    const items = ids.map((id) => {
+      install.services.Gmail.__threads[id] = [message('m' + id, ['INBOX'])]
+      return { ...archive(install, id), apply: jest.fn() }
+    })
+    items[0].apply = () => stop(install)
+    const { Threads } = install.services.Gmail.Users
+    const get = jest.spyOn(Threads, 'get')
+    const { getProperty } = install.script
+    jest.spyOn(install.script, 'getProperty').mockImplementation((key) => {
+      const value = getProperty(key)
+      // The owner resumes the tool right after the run saw the pause.
+      if (key === 'SAFETY_PAUSED' && value !== null) {
+        install.script.deleteProperty(key)
+      }
+      return value
+    })
+    const results = sheet.safetyApplyChanges(run, items)
+    const isStopped = results.slice(1).map((r) => [r.status, r.note])
+    expect(isStopped).toEqual(Array(3).fill(['skipped', note]))
+    items.slice(1).forEach((i) => expect(i.apply).not.toHaveBeenCalled())
+    const readsOf = (id) => get.mock.calls.filter((c) => c.includes(id)).length
+    expect(readsOf('x4')).toBeLessThan(readsOf('x1'))
+    const statuses = rowsOf(install, 'Journal').map((row) => row.Status)
+    expect(statuses).not.toContain('pending')
+    expect(statuses.slice(1)).toEqual(['undone', 'undone', 'undone'])
+  })
+
+  test('a pause that comes while an item is read again stops its change', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    const change = {
+      ...fileChange(install, { name: 'b.pdf' }),
+      apply: jest.fn(),
+    }
+    const { get } = install.services.Drive.Files
+    const read = get.getMockImplementation()
+    get.mockImplementation((...args) => {
+      // Recorded already, so this is the read right before the change.
+      if (rowsOf(install, 'Journal').length > 0) {
+        install.services.PropertiesService.getScriptProperties().setProperty(
+          'SAFETY_PAUSED',
+          '[]'
+        )
+      }
+      return read(...args)
+    })
+    const [result] = sheet.safetyApplyChanges(run, [change])
+    expect(result.status).toBe('skipped')
+    expect(change.apply).not.toHaveBeenCalled()
   })
 
   test('undo saves a newer entry before it reverses an older one', () => {
@@ -1670,21 +1933,21 @@ describe('in Apps Script', () => {
     expect(code).not.toMatch(/(?<!\.)\bDrive\.Files/)
   })
 
-  test.each([
-    'gmail-ai-classifier',
-    'gmail-retention-policy',
-    'drive-ai-ingester',
-  ])('%s does not call the new code yet', (dir) => {
-    // Reading the version, to notice a mixed set of files, is not a call.
-    const names = Object.keys(sheet).filter(
-      (n) => /^safety/.test(n) && n !== 'safetySheetContractVersion'
-    )
-    expect(names).toContain('safetyUndoRun')
-    const code = fs
-      .readdirSync(path.join(SRC, dir))
-      .filter((file) => file.endsWith('.gs'))
-      .map((file) => fs.readFileSync(path.join(SRC, dir, file), 'utf8'))
-      .join('\n')
-    expect(names.filter((name) => code.includes(name))).toEqual([])
-  })
+  // The classifier uses it since #802.
+  test.each(['gmail-retention-policy', 'drive-ai-ingester'])(
+    '%s does not call the new code yet',
+    (dir) => {
+      // Reading the version, to notice a mixed set of files, is not a call.
+      const names = Object.keys(sheet).filter(
+        (n) => /^safety/.test(n) && n !== 'safetySheetContractVersion'
+      )
+      expect(names).toContain('safetyUndoRun')
+      const code = fs
+        .readdirSync(path.join(SRC, dir))
+        .filter((file) => file.endsWith('.gs'))
+        .map((file) => fs.readFileSync(path.join(SRC, dir, file), 'utf8'))
+        .join('\n')
+      expect(names.filter((name) => code.includes(name))).toEqual([])
+    }
+  )
 })
