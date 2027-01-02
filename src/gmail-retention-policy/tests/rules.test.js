@@ -165,6 +165,97 @@ describe('two classification rules with the same taxonomy label', () => {
   })
 })
 
+describe('a rule that finds a thread after another one gave their label', () => {
+  const offers = sort('Offers', 'Retention/30-Days', 'from:news@example.com')
+  const shops = sort('Shops', 'Keep', 'from:news@example.com')
+  const inEveryOrder = (rules) =>
+    rules.length < 2
+      ? [rules]
+      : rules.flatMap((rule) =>
+          inEveryOrder(rules.filter((r) => r !== rule)).map((rest) => [
+            rule,
+            ...rest,
+          ])
+        )
+
+  test.each([
+    ['one label', [shops, sort('Offers', PERMANENT, 'label:Shops')]],
+    [
+      'a label and a sender',
+      [shops, sort('Offers', PERMANENT, 'label:Shops from:news@example.com')],
+    ],
+    [
+      'a label at the end of a chain',
+      [
+        shops,
+        sort('Big', 'Keep', 'label:Shops'),
+        sort('Offers', PERMANENT, 'label:Big'),
+      ],
+    ],
+    [
+      'a label at the end of a chain, and a sender',
+      [
+        shops,
+        sort('Big', 'Keep', 'label:Shops from:news@example.com'),
+        sort('Offers', PERMANENT, 'label:Big from:news@example.com'),
+      ],
+    ],
+    [
+      'a label and a sender, next to a rule with the same two labels',
+      [
+        shops,
+        sort('Offers', PERMANENT, 'from:news@example.com'),
+        sort('Offers', PERMANENT, 'label:Shops from:news@example.com'),
+      ],
+    ],
+  ])('if it asks for %s, it still gives its tag', (_name, others) => {
+    for (const rules of inEveryOrder([offers, ...others])) {
+      const env = setUp({ t: [mail(90, NEWS)] }, rules, [TRASH_30], {
+        properties: LIVE_TRASH,
+      })
+      for (let i = 0; i < 8; i++) env.run()
+      expect(env.state('t').labels).toContain(PERMANENT)
+      expect(env.state('t').labels).toContain('Offers')
+      expect(env.state('t').labels).toContain('Retention/30-Days')
+      expect(env.state('t').inTrash).toBe(false)
+    }
+  })
+
+  test.each([
+    ['a label of that rule', 'label:Retention/30-Days from:news@example.com'],
+    ['a greater age', 'from:news@example.com older_than:60d'],
+    ['a label of the owner', 'label:Mine'],
+  ])('if it asks for %s, the thread is left alone', (_name, query) => {
+    for (const rules of inEveryOrder([
+      offers,
+      sort('Offers', PERMANENT, query),
+    ])) {
+      const env = setUp({ t: [mail(20, NEWS)] }, rules, [TRASH_30], {
+        properties: LIVE_TRASH,
+        labels: { L1: 'Mine' },
+      })
+      env.run()
+      expect(env.state('t').labels).toEqual(['Offers', 'Retention/30-Days'])
+      now += 70 * DAY_MS
+      env.mailbox.threads.t[0].labelIds.push('L1')
+      env.goLive({ DRY_RUN: 'true' })
+      env.run()
+      expect(env.after('t').inTrash).toBe(false)
+      expect(env.plan('t').Reason).toContain(`would also give it ${PERMANENT}`)
+      env.goLive()
+      for (let i = 0; i < 3; i++) env.run()
+      expect(env.state('t').inTrash).toBe(false)
+      expect(env.logText()).toContain(`would also give it ${PERMANENT}`)
+      // As the log says, without the label it is sorted again.
+      env.mailbox.gmailApp
+        .getUserLabelByName('Offers')
+        .removeFromThreads([{ getId: () => 't' }])
+      for (let i = 0; i < 3; i++) env.run()
+      expect(env.state('t').labels).toContain(PERMANENT)
+    }
+  })
+})
+
 describe('classification rules that look at labels of other rules', () => {
   const news = sort('News', 'Retention/30-Days', 'from:news@example.com')
 
@@ -252,6 +343,23 @@ describe('a classification rule with an age', () => {
     for (let i = 0; i < 3; i++) env.run()
     expect(env.state('t').labels).not.toContain(PERMANENT)
     expect(env.state('u').labels).toContain(PERMANENT)
+  })
+  test('the preview knows that one old message is enough for Gmail', () => {
+    const env = setUp(
+      { t: [mail(90, NEWS), mail(40, NEWS)] },
+      [
+        sort('News', 'Keep', 'from:news@example.com'),
+        sort('Old', 'Retention/30-Days', 'label:News older_than:60d'),
+      ],
+      [TRASH_30],
+      WITH_TRASH
+    )
+    env.run()
+    const planned = env.after('t')
+    env.goLive()
+    for (let i = 0; i < 3; i++) env.run()
+    expect(env.state('t').inTrash).toBe(true)
+    expect(planned).toEqual(env.state('t'))
   })
 })
 

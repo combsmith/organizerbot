@@ -403,7 +403,8 @@ function retentionMentions(rule, names, { isExcluded, onlyPatterns = false }) {
  * On a safe install a label the search leaves out counts for the whole thread,
  * wherever it stands in the search. `state` is { labels, added, inInbox, oldest,
  * newest, count }: names of labels, the ones of them that this run adds to every
- * message, the dates, and the number of messages.
+ * message, the dates, and the number of messages. With `isAnyAge` an age counts
+ * for single messages, as in Gmail.
  */
 function retentionRuleMatch(ctx, rule, state) {
   const search = retentionReadSearch(rule.query)
@@ -438,7 +439,7 @@ function retentionRuleMatch(ctx, rule, state) {
     const isOld = /^(older|before)/.test(operator)
     if (isOld === isExcluded) return null
     // A safe install checks the age of the whole thread instead.
-    if (ctx.isSafe) return isOld ? 'all' : 'none'
+    if (ctx.isSafe && !state.isAnyAge) return isOld ? 'all' : 'none'
     const query = (isOld ? '' : '-') + operator + ':' + value
     const { cutoff } = retentionCutoff({ query }, ctx.now)
     if (cutoff === null) return null
@@ -501,12 +502,32 @@ function retentionDependsOn(rule, other) {
   )
 }
 
+/** The rules whose labels decide whether this one applies, also in a chain. */
+function retentionAllBefore({ config }, rule) {
+  const before = new Set()
+  const add = (next) => {
+    for (const other of config.classificationRules) {
+      if (before.has(other) || !retentionDependsOn(next, other)) continue
+      before.add(other)
+      add(other)
+    }
+  }
+  add(rule)
+  return before
+}
+
+/** Whether two rules give the same taxonomy label with different tags. */
+function retentionAreSharing(rule, other) {
+  return (
+    retentionSameLabel(other.taxonomyLabel, rule.taxonomyLabel) &&
+    !retentionSameLabel(other.retentionTag, rule.retentionTag)
+  )
+}
+
 /** Whether another rule gives the same taxonomy label with another tag. */
 function retentionSharesLabel({ config }, rule) {
-  return config.classificationRules.some(
-    (other) =>
-      retentionSameLabel(other.taxonomyLabel, rule.taxonomyLabel) &&
-      !retentionSameLabel(other.retentionTag, rule.retentionTag)
+  return config.classificationRules.some((other) =>
+    retentionAreSharing(rule, other)
   )
 }
 
@@ -549,11 +570,33 @@ function retentionTagWaves({ config, isSafe }) {
 function retentionLinkedRules(ctx) {
   const rules = ctx.config.classificationRules
   const sharing = rules.filter((rule) => retentionSharesLabel(ctx, rule))
-  return rules.filter(
-    (rule) =>
-      sharing.includes(rule) ||
-      sharing.some((other) => retentionDependsOn(other, rule))
-  )
+  const before = sharing.flatMap((rule) => [...retentionAllBefore(ctx, rule)])
+  return rules.filter((rule) => [...sharing, ...before].includes(rule))
+}
+
+/**
+ * Takes out the rules that have to wait for a later run: they would give their
+ * taxonomy label before it is clear whether a rule that shares it applies too,
+ * and that rule would never find the thread again. `unclear` are the rules that
+ * look for a label of this run, which only the next run can search for.
+ */
+function retentionWithoutEarly(ctx, rules, unclear, recent) {
+  if (unclear.length === 0) return rules
+  const early = new Set()
+  for (const late of ctx.config.classificationRules) {
+    const before = retentionAllBefore(ctx, late)
+    const isUnclear = unclear.some((rule) => rule === late || before.has(rule))
+    const isShared = rules.some((rule) => retentionAreSharing(rule, late))
+    const giving = rules.filter((rule) =>
+      retentionSameLabel(rule.taxonomyLabel, late.taxonomyLabel)
+    )
+    // If it looks for a label of theirs, waiting would not end.
+    if (!isUnclear || !isShared || giving.some((r) => before.has(r))) continue
+    giving.forEach((rule) => early.add(rule))
+  }
+  const left = rules.filter((rule) => !early.has(rule))
+  // A thread that gets no label at all in this run would wait for ever.
+  return left.length > 0 || recent.length > 0 ? left : rules
 }
 
 /** Whether a rule leaves out labels by a pattern such as -label:Retention/*. */
@@ -585,15 +628,20 @@ function retentionOpenRules(ctx, rules, names, given = []) {
 
 /**
  * The labels that the classification rules add to a thread, tags first: as long
- * as the taxonomy label is missing, the searches find the thread again.
+ * as the taxonomy label is missing, the searches find the thread again. `recent`
+ * are the labels this run gave the thread before, which a search may not know.
  */
-function retentionNewLabels(ctx, tagRules, labels, makeState) {
+function retentionNewLabels(ctx, tagRules, labels, makeState, recent) {
   const tags = []
   const taxonomy = []
   const rules = []
+  const unclear = []
   const notes = new Set()
   const note = (rule, text) =>
     notes.add('The rule for ' + rule.taxonomyLabel + ' ' + text)
+
+  // One message that is old enough is enough for these rules.
+  const stateWith = (added) => ({ ...makeState(added), isAnyAge: true })
 
   /** Whether the rule applies to the thread as it is with the labels so far. */
   const applies = (rule) => {
@@ -616,21 +664,17 @@ function retentionNewLabels(ctx, tagRules, labels, makeState) {
       )
     }
     if (!isFound) {
-      if (!retentionMentions(rule, added, { isExcluded: false })) return false
-      const match = retentionRuleMatch(ctx, rule, makeState(added))
-      if (match === 'no') return false
-      // The match above takes the age as met; Gmail did not find this thread, so
-      // the dates of its messages must meet it.
-      if (ctx.isSafe) {
-        const { readable, cutoff } = retentionCutoff(rule, ctx.now)
-        if (
-          !readable ||
-          (cutoff !== null && !(makeState([]).newest < cutoff))
-        ) {
-          return false
-        }
+      if (!retentionMentions(rule, added, { isExcluded: false })) {
+        const isLate =
+          retentionMentions(rule, recent, { isExcluded: false }) &&
+          retentionRuleMatch(ctx, rule, stateWith(added)) !== 'no'
+        if (isLate) unclear.push(rule)
+        return false
       }
+      const match = retentionRuleMatch(ctx, rule, stateWith(added))
+      if (match === 'no') return false
       if (match === 'unknown' || isSorted) {
+        unclear.push(rule)
         note(
           rule,
           'looks for a label that is not added yet, so it may apply too and ' +
@@ -677,9 +721,16 @@ function retentionNewLabels(ctx, tagRules, labels, makeState) {
     }
     // On a safe install, a rule that asks for a label waits until it is there.
   } while (ctx.isSafe && rules.length > count)
+  const isLive = ctx.isSafe && !ctx.settings.dryRun
+  const ready = isLive
+    ? retentionWithoutEarly(ctx, rules, unclear, recent)
+    : rules
+  const namesOf = (key) => ready.map((rule) => rule[key])
   return {
-    given: [...new Set([...tags, ...taxonomy])],
-    rules,
+    given: [
+      ...new Set([...namesOf('retentionTag'), ...namesOf('taxonomyLabel')]),
+    ],
+    rules: ready,
     notes: [...notes],
   }
 }
@@ -717,7 +768,8 @@ function retentionDecide(ctx, candidate) {
     newest,
     count: messages.length,
   })
-  const newLabels = retentionNewLabels(ctx, tagRules, labels, makeState)
+  const recent = ctx.newLabels.get(thread.getId()) || []
+  const newLabels = retentionNewLabels(ctx, tagRules, labels, makeState, recent)
   const added = newLabels.given.filter((name) => !hasLabel(name))
   // An existing install adds them all again, also to messages that lack them.
   const given = ctx.isSafe ? added : newLabels.given
@@ -1069,6 +1121,27 @@ function retentionTagSearches({ config, isSafe }) {
   }))
 }
 
+/**
+ * Searches for threads that a rule finds only after another one gave them the
+ * taxonomy label they share. The searches above do not find those any more.
+ */
+function retentionMissedSearches(ctx) {
+  if (!ctx.isSafe) return []
+  return ctx.config.classificationRules
+    .map((rule, i) => ({
+      key: 's' + i,
+      tagRule: rule,
+      query:
+        '(' +
+        rule.query +
+        ') label:' +
+        retentionLabelTerm(rule.taxonomyLabel) +
+        ' -label:' +
+        retentionLabelTerm(rule.retentionTag),
+    }))
+    .filter(({ tagRule }) => retentionSharesLabel(ctx, tagRule))
+}
+
 /** The searches of the execution rules, and the one for threads on hold. */
 function retentionActionSearches(ctx) {
   const { config, settings, gmailApp } = ctx
@@ -1139,10 +1212,11 @@ function retentionPlannedRules(ctx, id) {
     (entry) => !retentionIsGone(ctx, entry)
   )
   const keys = Object.fromEntries(entries)
-  const find = (rules, letter) => rules.filter((_rule, i) => letter + i in keys)
+  const find = (rules, ...letters) =>
+    rules.filter((_rule, i) => letters.some((letter) => letter + i in keys))
   return {
     keys,
-    tagRules: find(ctx.config.classificationRules, 'c'),
+    tagRules: find(ctx.config.classificationRules, 'c', 's'),
     foundRules: find(ctx.config.executionRules, 'e'),
   }
 }
@@ -1165,9 +1239,8 @@ function retentionNoteUnlabelled(ctx, { key }, ids) {
  * The classification rules that find each thread, by thread ID. This reads only
  * IDs, 500 at a time. Null if the time ran out.
  */
-function retentionFindRules(ctx, rules) {
+function retentionFindRules(ctx, rules, searches = retentionTagSearches(ctx)) {
   const found = new Map()
-  const searches = retentionTagSearches(ctx)
   for (const { query, tagRule } of searches) {
     if (!rules.includes(tagRule)) continue
     for (let offset = 0, size = retentionSearchPageSize; ; offset += size) {
@@ -1539,7 +1612,11 @@ function retentionProcess(ctx) {
       ctx.failure = 'sheet-error'
       return
     }
-    const all = [...tagSearches, ...retentionActionSearches(ctx)]
+    const all = [
+      ...tagSearches,
+      ...retentionMissedSearches(ctx),
+      ...retentionActionSearches(ctx),
+    ]
     retentionScan(ctx, all, (...page) => retentionPlanPage(ctx, ...page))
     return
   }
@@ -1565,7 +1642,10 @@ function retentionProcess(ctx) {
     }
     // A thread can come up in front of the saved position of a search after a run
     // went past it, so the searches are read again.
-    ctx.stillFinding = retentionFindRules(ctx, ctx.config.classificationRules)
+    ctx.stillFinding = retentionFindRules(ctx, ctx.config.classificationRules, [
+      ...tagSearches,
+      ...retentionMissedSearches(ctx),
+    ])
     if (!ctx.stillFinding) return
     // These rules have a whole run now, so the next one can label again.
     if (ctx.looked === 0) cursor.done = {}
