@@ -1,6 +1,12 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
+const {
+  createLockService,
+  createPropertyStore,
+  createScriptApp,
+} = require('../../../test-utils/mocks')
+const { createMailbox, mail } = require('./helpers/mailbox')
 
 const SCRIPT_DIR = path.resolve(__dirname, '..')
 const read = (file) => fs.readFileSync(path.join(SCRIPT_DIR, file), 'utf8')
@@ -29,7 +35,10 @@ function loadPastedProject(services = {}) {
   return context
 }
 
+/** The services of an existing install. */
 function createServices(threadsForQuery = () => []) {
+  const scriptProperties = createPropertyStore({ SAFETY_DEFAULTS: 'legacy' })
+  const userProperties = createPropertyStore()
   const label = { addToThreads: jest.fn() }
   const triggerBuilder = {
     timeBased: jest.fn(() => triggerBuilder),
@@ -41,6 +50,11 @@ function createServices(threadsForQuery = () => []) {
     triggerBuilder,
     globals: {
       Logger: { log: jest.fn() },
+      LockService: createLockService(),
+      PropertiesService: {
+        getScriptProperties: () => scriptProperties,
+        getUserProperties: () => userProperties,
+      },
       Session: {
         getEffectiveUser: () => ({ getEmail: () => 'user@example.com' }),
       },
@@ -235,6 +249,162 @@ describe('gmail-retention-policy files pasted into Apps Script', () => {
     const manifest = JSON.parse(read('appsscript.json'))
     expect(manifest.runtimeVersion).toBe('V8')
     expect(manifest.exceptionLogging).toBe('STACKDRIVER')
+  })
+})
+
+describe('gmail-retention-policy entry points when pasted', () => {
+  const SHEET_FILE = '../safety/optional/gmail-retention-policy/safety-sheet.gs'
+  const ENTRY_POINTS = [
+    'runGmailRetentionAutomation',
+    'createHourlyTrigger',
+    'optIn',
+    'pauseAll',
+    'resumeAll',
+    'uninstall',
+    'undoRun',
+  ]
+
+  const setUp = ({ properties = {}, triggers = [], without = [] } = {}) => {
+    const script = createPropertyStore(properties)
+    const user = createPropertyStore()
+    const scriptApp = createScriptApp(triggers)
+    const mailbox = createMailbox({ threads: { old: [mail(900)] } })
+    const logs = []
+    const globals = {
+      ...createServices().globals,
+      GmailApp: mailbox.gmailApp,
+      ScriptApp: scriptApp,
+      Logger: { log: (message) => logs.push(message) },
+      PropertiesService: {
+        getScriptProperties: () => script,
+        getUserProperties: () => user,
+      },
+    }
+    const project = vm.createContext(globals)
+    getReadmeFiles()
+      .filter((file) => file.endsWith('.gs') && !without.includes(file))
+      .forEach((file) => vm.runInContext(read(file), project))
+    return { project, script, scriptApp, mailbox, logs }
+  }
+
+  test('the tool can be installed, paused, resumed and uninstalled', () => {
+    const { project, script, scriptApp } = setUp()
+    const handler = ['runGmailRetentionAutomation']
+    project.createHourlyTrigger()
+    expect(script.getProperty('SAFETY_DEFAULTS')).toBe('safe')
+    expect(scriptApp.__handlers()).toEqual(handler)
+    project.pauseAll()
+    expect(scriptApp.__handlers()).toEqual([])
+    project.resumeAll()
+    expect(scriptApp.__handlers()).toEqual(handler)
+    project.uninstall()
+    expect(scriptApp.__handlers()).toEqual([])
+    expect(script.getProperty('SAFETY_PAUSED')).not.toBeNull()
+  })
+
+  test('optIn() turns an existing install into a safe one', () => {
+    const { project, script, mailbox, logs } = setUp({
+      properties: { SAFETY_DEFAULTS: 'legacy' },
+    })
+    project.optIn()
+    expect(script.getProperty('SAFETY_DEFAULTS')).toBe('safe')
+    project.runGmailRetentionAutomation()
+    expect(mailbox.labelsOf('old')).toEqual(['INBOX'])
+    expect(logs.join()).toContain('safety-sheet.gs')
+  })
+
+  test('safety-sheet.gs is found when it is there', () => {
+    const { project, logs } = setUp()
+    project.Utilities = {}
+    vm.runInContext(read(SHEET_FILE), project)
+    project.undoRun()
+    expect(logs.join()).toContain('this install has no review Sheet')
+  })
+
+  test.each([
+    ['safety.gs is missing', ['safety.gs'], ''],
+    [
+      'retention-logic.gs is an older version',
+      ['retention-logic.gs'],
+      'function classifyAndTagThreads() {}',
+    ],
+    [
+      'safety-sheet.gs is another version',
+      [],
+      'const safetySheetContractVersion = 99',
+    ],
+  ])('nothing runs when %s', (_name, without, code) => {
+    const { project, script, scriptApp, mailbox, logs } = setUp({
+      without,
+      triggers: ['runGmailRetentionAutomation'],
+    })
+    vm.runInContext(code, project)
+    for (const name of ENTRY_POINTS) {
+      logs.length = 0
+      project[name]()
+      expect(logs.join()).toContain('[contract-mismatch]')
+    }
+    expect(script.writes).toEqual([])
+    expect(scriptApp.__handlers()).toHaveLength(1)
+    expect(mailbox.labelsOf('old')).toEqual(['INBOX'])
+  })
+
+  // Google works out permissions from the code an owner pastes.
+  test('an existing install is not asked for more access', () => {
+    for (const file of getReadmeFiles()) {
+      expect(read(file)).not.toMatch(
+        /SpreadsheetApp|DriveApp|UrlFetchApp|\bGmail\.Users/
+      )
+    }
+  })
+
+  test('the sample config is marked as a new one', () => {
+    const { project } = setUp()
+    expect(project.getRetentionConfig().safetyContract).toBe(1)
+  })
+})
+
+describe('gmail-retention-policy README', () => {
+  const readme = read('README.md')
+
+  test('documents every setting and function an owner needs', () => {
+    for (const name of [
+      'DRY_RUN',
+      'TRASH_ENABLED',
+      'PROTECTED_SENDERS',
+      'PROTECTED_LABELS',
+      'SAFETY_DEFAULTS',
+      'SAFETY_UNDO_RUN_ID',
+      'optIn()',
+      'pauseAll()',
+      'resumeAll()',
+      'uninstall()',
+      'undoRun()',
+      'OrganizerBot/Review (retention)',
+    ]) {
+      expect(readme).toContain('`' + name + '`')
+    }
+  })
+
+  test('the "no preview mode" warning is only for existing installs', () => {
+    const warning = readme.match(/> \[!WARNING\]\n(?:>.*\n)+/)[0]
+    expect(warning).toMatch(/existing install/i)
+    expect(warning).toContain('opted in')
+  })
+
+  test('the update steps do not turn a new install into an existing one', () => {
+    const steps = readme.split(/^## Updating$/m)[1].split(/^###/m)[0]
+    const step = steps.match(/^1\. .*$/m)[0]
+    expect(step).toContain('`SAFETY_DEFAULTS`')
+    expect(step).toContain('no value')
+    expect(step).toMatch(/do not change/i)
+  })
+
+  test('only new and opting-in owners are told to add the Sheet file', () => {
+    const [before, after] = readme.split('### New install or opting in')
+    expect(before).not.toContain('(../safety/optional/')
+    expect(after.split(/^##/m)[0]).toContain('safety-sheet.gs')
+    expect(after.split(/^##/m)[0]).toMatch(/authoriz/i)
   })
 })
 

@@ -187,6 +187,100 @@ describe('opening the review Sheet', () => {
   })
 })
 
+describe('rows worked out with other settings', () => {
+  const plan = (install, ...items) => {
+    const { run } = openRun(install)
+    sheet.safetyPlanItems(
+      run,
+      items.map(([id, rulesHash]) => ({
+        ...archive(install, id),
+        rulesHash,
+      }))
+    )
+    return run
+  }
+  const statuses = (install) =>
+    rowsOf(install, 'Plan').map((row) => [row['Item ID'], row.Status])
+  const dry = () => classifier({ properties: { DRY_RUN: 'true' } })
+
+  test('are marked as out of date until they are planned again', () => {
+    const install = dry()
+    const run = plan(install, ['t1', 'old'], ['t2', 'new'])
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(1)
+    expect(statuses(install)).toEqual([
+      ['t1', 'out of date'],
+      ['t2', 'planned'],
+    ])
+    plan(install, ['t1', 'new'])
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)
+    expect(statuses(install)[0]).toEqual(['t1', 'planned'])
+  })
+
+  test('fingerprints are read only from rows with the same settings', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    const item = (id, rulesHash) => ({
+      ...archive(install, id),
+      rulesHash,
+      fingerprint: 'f-' + id,
+    })
+    expect(sheet.safetyReadFingerprints(run, 'new').size).toBe(0)
+    sheet.safetyPlanItems(run, [item('t1', 'old'), item('t2', 'new')])
+    expect([...sheet.safetyReadFingerprints(run, 'new')]).toEqual([
+      ['t2', 'f-t2'],
+    ])
+    const tab = spreadsheetOf(install).getSheetByName('Plan')
+    tab.getRange(1, 1, 1, 1).setValues([['Other']])
+    expect(sheet.safetyReadFingerprints(run, 'new')).toBeNull()
+    expect(install.logText()).toContain('Could not read the plan')
+  })
+
+  test('are out of date too if the caller says so of their fingerprint', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    const item = (id, fingerprint) => ({
+      ...archive(install, id),
+      rulesHash: 'new',
+      fingerprint,
+    })
+    sheet.safetyPlanItems(run, [item('t1', 'gone'), item('t2', 'here')])
+    const isOld = (fingerprint) => fingerprint === 'gone'
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new', isOld)).toBe(1)
+    expect(statuses(install)).toEqual([
+      ['t1', 'out of date'],
+      ['t2', 'planned'],
+    ])
+  })
+
+  test('an empty Plan has none', () => {
+    const { run } = openRun(dry())
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)
+  })
+
+  test('a Sheet that is busy is logged and left for the next run', () => {
+    const install = dry()
+    const run = plan(install, ['t1', 'old'])
+    install.userLock.available = false
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)
+    expect(statuses(install)).toEqual([['t1', 'planned']])
+    expect(install.logText()).toContain('Could not mark old rows')
+  })
+})
+
+test('a run can look up what the journal knows about an item', () => {
+  const install = classifier()
+  liveRun(install, archive(install, 't1'), archive(install, 't2'))
+  liveRun(install, addBills(install, 't1'))
+  const { run } = openRun(install)
+  const entries = sheet.safetyFindEntries(run, ['t1'])
+  expect(entries.map(({ id, status }) => [id, status])).toEqual([
+    ['t1', 'done'],
+    ['t1', 'done'],
+  ])
+  expect(JSON.parse(entries[1].after).labels).toContain('Bills')
+  expect(sheet.safetyFindEntries(run, ['t9'])).toEqual([])
+})
+
 describe('the plan of a dry run', () => {
   const dry = (options = {}) =>
     classifier({ properties: { DRY_RUN: 'true' }, ...options })
@@ -1670,21 +1764,21 @@ describe('in Apps Script', () => {
     expect(code).not.toMatch(/(?<!\.)\bDrive\.Files/)
   })
 
-  test.each([
-    'gmail-ai-classifier',
-    'gmail-retention-policy',
-    'drive-ai-ingester',
-  ])('%s does not call the new code yet', (dir) => {
-    // Reading the version, to notice a mixed set of files, is not a call.
-    const names = Object.keys(sheet).filter(
-      (n) => /^safety/.test(n) && n !== 'safetySheetContractVersion'
-    )
-    expect(names).toContain('safetyUndoRun')
-    const code = fs
-      .readdirSync(path.join(SRC, dir))
-      .filter((file) => file.endsWith('.gs'))
-      .map((file) => fs.readFileSync(path.join(SRC, dir, file), 'utf8'))
-      .join('\n')
-    expect(names.filter((name) => code.includes(name))).toEqual([])
-  })
+  // The retention tool uses it since #800.
+  test.each(['gmail-ai-classifier', 'drive-ai-ingester'])(
+    '%s does not call the new code yet',
+    (dir) => {
+      // Reading the version, to notice a mixed set of files, is not a call.
+      const names = Object.keys(sheet).filter(
+        (n) => /^safety/.test(n) && n !== 'safetySheetContractVersion'
+      )
+      expect(names).toContain('safetyUndoRun')
+      const code = fs
+        .readdirSync(path.join(SRC, dir))
+        .filter((file) => file.endsWith('.gs'))
+        .map((file) => fs.readFileSync(path.join(SRC, dir, file), 'utf8'))
+        .join('\n')
+      expect(names.filter((name) => code.includes(name))).toEqual([])
+    }
+  )
 })
