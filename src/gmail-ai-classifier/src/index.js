@@ -7998,7 +7998,9 @@ function endClassifierRun_(run) {
           : {}
       )
     )
-    const notReversed = [...run.notReversed].sort().join(', ')
+    const notReversed = [...run.notReversed]
+      .sort((a, b) => a.localeCompare(b))
+      .join(', ')
     finish(() =>
       safetyCloseRun(run.sheetRun, {
         geminiRequests: run.requests,
