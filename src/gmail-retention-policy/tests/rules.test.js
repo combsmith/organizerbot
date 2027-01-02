@@ -220,6 +220,41 @@ describe('classification rules that look at labels of other rules', () => {
   })
 })
 
+describe('classification rules that depend on each other in a chain', () => {
+  test('a rule comes after the rules it depends on, in any order', () => {
+    const a = sort('A', 'Retention/30-Days', 'from:news@example.com')
+    const b = sort('B', 'Btag', 'label:A')
+    const c = sort('C', PERMANENT, 'from:news@example.com -label:B')
+    const env = setUp({ t: [mail(90, NEWS)] }, [c, b, a], [TRASH_30], {
+      ...WITH_TRASH,
+    })
+    env.run()
+    const planned = env.after('t')
+    env.goLive()
+    for (let i = 0; i < 4; i++) env.run()
+    expect(env.state('t')).toEqual(planned)
+    expect(planned.inTrash).toBe(true)
+  })
+})
+
+describe('a classification rule with an age', () => {
+  test('does not label a thread that is too new for it', () => {
+    const env = setUp(
+      { t: [mail(5, NEWS)], u: [mail(90, NEWS)] },
+      [
+        sort('News', 'Retention/30-Days', 'from:news@example.com'),
+        sort('Old', PERMANENT, 'label:News older_than:30d'),
+      ],
+      [],
+      { properties: LIVE }
+    )
+    now += 60 * 60 * 1000
+    for (let i = 0; i < 3; i++) env.run()
+    expect(env.state('t').labels).not.toContain(PERMANENT)
+    expect(env.state('u').labels).toContain(PERMANENT)
+  })
+})
+
 describe('execution rules with groups, OR and "-"', () => {
   const labels = { L1: 'Old', L2: PERMANENT, L3: 'Other', L4: 'Keep (me)' }
 
@@ -860,15 +895,24 @@ describe('random rules and mail', () => {
     const executionRules = Array.from({ length: 2 }, () => {
       const [tag, left, other] = [pick(TAGS), pick(TAGS), pick(TAGS)]
       const days = pick([30, 60])
-      const wanted = pick([
-        term(tag),
-        `{${term(tag)} ${term(other)}}`,
-        `(${term(tag)} OR from:${pick(SENDERS)})`,
+      const sender = pick(SENDERS)
+      // The query and, apart from it, what it selects: labels of the thread and
+      // the senders of its messages.
+      const [wanted, selects] = pick([
+        [term(tag), (names) => names.includes(tag)],
+        [
+          `{${term(tag)} ${term(other)}}`,
+          (names) => names.includes(tag) || names.includes(other),
+        ],
+        [
+          `(${term(tag)} OR from:${sender})`,
+          (names, senders) => names.includes(tag) || senders.includes(sender),
+        ],
       ])
       const leftOut = pick([`-${term(left)}`, `-{label:None ${term(left)}}`])
       const query = `${wanted} older_than:${days}d ${leftOut}`
       const action = pick(['trash', 'archive'])
-      return { tag, action, query, days, left }
+      return { tag, action, query, days, left, selects }
     })
     const labels = Object.fromEntries(
       [...TAGS, ...TAXONOMY].map((name, i) => [`X${i}`, name])
@@ -920,7 +964,11 @@ describe('random rules and mail', () => {
           (rule) =>
             rule.action === action &&
             age > rule.days - 1 / 24 &&
-            !labels.includes(rule.left)
+            !labels.includes(rule.left) &&
+            rule.selects(
+              labels,
+              threads[id].map((m) => m.from)
+            )
         )
         expect([seed, id, allowed]).toEqual([seed, id, true])
       }

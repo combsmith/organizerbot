@@ -74,7 +74,7 @@ Separate list entries with commas, such as `school.example.com, friend@example.c
 
 The rest of this section describes a new or opted-in install.
 
-**Age.** A thread is archived or trashed only when its **newest** message is older than the age in the rule. The tool reads the age from the rule's `query` (`older_than:90d`, `before:2020/1/31` and similar). A month counts as 31 days and a year as 366. A date counts from up to 14 hours earlier, because the time zone is not certain. If an age cannot be read, the rule does nothing and the log says so. Add the age to that rule in `config.gs`, for example `olderThan: '90d'`.
+**Age.** A thread is archived or trashed only when its **newest** message is older than the age in the rule. The tool reads the age from the rule's `query` (`older_than:90d`, `before:2020/1/31` and similar). A month counts as 31 days and a year as 366. A date counts from up to 14 hours earlier, because the time zone is not certain. If an age cannot be read, the rule does nothing and the log says so. Add the age to that rule in `config.gs`, for example `olderThan: '90d'`. A rule with no age has no age limit and can act on new mail. Add `older_than:30d` to its query, or `olderThan: '30d'` to the rule, if you want one.
 
 **Searches.** Gmail looks at one message at a time, so a reply without the label `Retention/Permanent` can be found by `-label:Retention/Permanent` although the rest of its thread has the label. The tool therefore checks the labels again for the whole thread:
 

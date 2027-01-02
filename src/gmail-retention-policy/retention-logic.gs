@@ -515,11 +515,30 @@ function retentionSharesLabel({ config }, rule) {
  * ones that look at labels of other rules come last, so that the result does not
  * depend on how far each search got.
  */
-function retentionTagOrder({ config, isSafe }) {
+function retentionTagOrder(ctx) {
+  return retentionTagWaves(ctx).flat()
+}
+
+/**
+ * The classification rules in groups that take effect one after the other. A
+ * rule comes after every rule whose labels its search looks at, also through a
+ * chain of rules. Rules in a cycle cannot be ordered, so each of them comes last
+ * and alone, in the order of the config.
+ */
+function retentionTagWaves({ config, isSafe }) {
   const rules = config.classificationRules
-  const isLast = (rule) =>
-    isSafe && rules.some((other) => retentionDependsOn(rule, other))
-  return [...rules.filter((r) => !isLast(r)), ...rules.filter(isLast)]
+  if (!isSafe) return [rules]
+  const waves = []
+  let left = rules
+  while (left.length > 0) {
+    const wave = left.filter(
+      (rule) => !left.some((other) => retentionDependsOn(rule, other))
+    )
+    if (wave.length === 0) break
+    waves.push(wave)
+    left = left.filter((rule) => !wave.includes(rule))
+  }
+  return [...waves, ...left.map((rule) => [rule])]
 }
 
 /**
@@ -600,6 +619,17 @@ function retentionNewLabels(ctx, tagRules, labels, makeState) {
       if (!retentionMentions(rule, added, { isExcluded: false })) return false
       const match = retentionRuleMatch(ctx, rule, makeState(added))
       if (match === 'no') return false
+      // The match above takes the age as met; Gmail did not find this thread, so
+      // the dates of its messages must meet it.
+      if (ctx.isSafe) {
+        const { readable, cutoff } = retentionCutoff(rule, ctx.now)
+        if (
+          !readable ||
+          (cutoff !== null && !(makeState([]).newest < cutoff))
+        ) {
+          return false
+        }
+      }
       if (match === 'unknown' || isSorted) {
         note(
           rule,
@@ -1092,7 +1122,7 @@ function retentionReadKeys(fingerprint) {
   return Object.fromEntries(
     list.map((item) => {
       const [key, pass] = item.split('.')
-      return [key, Number(pass)]
+      return [key, Number(pass) || 0]
     })
   )
 }
@@ -1455,10 +1485,9 @@ function retentionTagAll(ctx, tagSearches, change) {
       return false
     }
   }
-  const isLast = ({ tagRule }) =>
-    rules.some((other) => retentionDependsOn(tagRule, other))
-  const first = open.filter((search) => !isLast(search))
-  const steps = [first, ...open.filter(isLast).map((search) => [search])]
+  const steps = retentionTagWaves(ctx)
+    .map((wave) => open.filter(({ tagRule }) => wave.includes(tagRule)))
+    .filter((searches) => searches.length > 0)
   for (const searches of steps) {
     if (!retentionScan(ctx, searches, change)) return false
   }
