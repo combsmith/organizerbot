@@ -559,7 +559,21 @@ function retentionTagWaves({ config, isSafe }) {
     waves.push(wave)
     left = left.filter((rule) => !wave.includes(rule))
   }
-  return [...waves, ...left.map((rule) => [rule])]
+  // Rules in a cycle cannot be ordered, but a rule that depends on a cycle goes
+  // after it, not in config order.
+  const rest = []
+  while (left.length > 0) {
+    const next =
+      left.find((rule) =>
+        left.every(
+          (other) =>
+            !retentionDependsOn(rule, other) || retentionDependsOn(other, rule)
+        )
+      ) || left[0]
+    rest.push([next])
+    left = left.filter((rule) => rule !== next)
+  }
+  return [...waves, ...rest]
 }
 
 /**

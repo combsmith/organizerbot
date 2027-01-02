@@ -1092,3 +1092,26 @@ describe('random rules and mail', () => {
     expect(changed).toBeGreaterThan(80)
   })
 })
+
+describe('classification rules that depend on a cycle of rules', () => {
+  test('a rule that asks for a label of a cycle is searched after it', () => {
+    const rules = [
+      sort('C', 'Keep', 'label:A'),
+      sort('A', 'Keep', 'label:B from:a@example.com'),
+      sort('B', 'Keep', 'label:A from:b@example.com'),
+    ]
+    const env = setUp({ t: [mail(5, 'a@example.com')] }, rules, [TRASH_30], {
+      properties: LIVE_TRASH,
+    })
+    const order = []
+    const original = env.mailbox.gmailApp.search
+    env.mailbox.gmailApp.search = (query, ...rest) => {
+      order.push(query)
+      return original.call(env.mailbox.gmailApp, query, ...rest)
+    }
+    env.run()
+    const at = (text) => order.findIndex((q) => q.startsWith(text))
+    expect(at('(label:B from:a@example.com)')).toBeGreaterThanOrEqual(0)
+    expect(at('(label:B from:a@example.com)')).toBeLessThan(at('(label:A)'))
+  })
+})
