@@ -273,10 +273,13 @@ function checkJournal(account, threads, before) {
 }
 
 /** Runs the entry point and lets `interrupt` happen at service call `at`. */
-function runInterrupted(mod, name, scene, at, interrupt) {
+function runInterrupted(mod, name, scene, at, interrupt, isSafe = false) {
   const { account, threads } = scene
-  const watch = watchServices({ ...account.services, threads }, at, () =>
-    interrupt(account)
+  const watch = watchServices(
+    { ...account.services, threads },
+    at,
+    () => interrupt(account),
+    isSafe
   )
   ENTRY_POINTS[name](mod, watch.services, watch.services.threads)
   return watch
@@ -318,7 +321,14 @@ describe.each(COPIES)('%s', (_copy, mod) => {
           mail: mailOf(threads),
           files: filesOf(account, Object.keys(account.drive.store)),
         }
-        const watch = runInterrupted(mod, name, scene, at, createInterrupt(mod))
+        const watch = runInterrupted(
+          mod,
+          name,
+          scene,
+          at,
+          createInterrupt(mod),
+          !isLegacy
+        )
         expect({ at, started: watch.startedAfter() }).toEqual({
           at,
           started: [],

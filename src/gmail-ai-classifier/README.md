@@ -32,7 +32,7 @@ Read [What it changes](#what-it-changes) before you turn on the triggers: the sc
 
 **In Google Drive.** Saves eligible attachments from threads filed under one of the 7 domains, creating folders as needed. ZIP files are also unpacked. Set `SAVE_ATTACHMENTS` to `false` to save nothing.
 
-On a new or opted-in install, when `reclassifyThreadsByQuery()` cannot move a saved file to the folder of a new label, the thread keeps its old label and gets `AI/Needs-Retry` and `AI/Manual-Review`. Run the function again for that thread, then remove those two labels.
+On a new or opted-in install, when `reclassifyThreadsByQuery()` cannot move a saved file to the folder of a new label, the thread keeps its old label and gets `AI/Needs-Retry` and `AI/Manual-Review`. Run the function again for that thread. Remove those two labels only once the thread has its new label and the file is in the new folder. If the move fails again, keep both labels, or the 5-minute run can pick the thread up and save a second copy.
 
 **On a weekly schedule.** A purge can run on Sundays. On a new install it is off, and you install it yourself: see [The weekly purge](#the-weekly-purge). On an existing install `setupFiveMinuteTrigger()` installs it, as before. It moves Promotions, Social and Forums threads older than 2 years to Trash, up to 250 threads checked per run. See the 2-Year Category Retention Engine under [Features](#-features) for what is exempt.
 
@@ -220,7 +220,7 @@ An existing install then works as before. `TRASH_ENABLED`, `PROTECTED_SENDERS`, 
 
 **Rolling back.** Older code ignores the settings described here, including `DRY_RUN` and the pause. Remove the triggers first, as in step 2, and leave them removed unless you accept the old behaviour: it works through your whole inbox and can run the purge.
 
-**Opting in.** Add [`safety-sheet.gs`](#new-install-or-opting-in) first, then run `optIn()` once to give an existing install the new defaults. From the next run on, it only fills the review Sheet until you set `DRY_RUN` to `false`. If `DRY_RUN` is already `false`, it goes on changing mail, so delete that setting first if you want a preview. A run that is in progress finishes with the old settings. Settings you have already set keep their values:
+**Opting in.** Add [`safety-sheet.gs`](#new-install-or-opting-in) first, then run `optIn()` once to give an existing install the new defaults. From the next run on, it only fills the review Sheet until you set `DRY_RUN` to `false`. If `DRY_RUN` is already `false`, it goes on changing mail, so set the Script Property `DRY_RUN` to `true` first if you want a preview. Deleting it is not enough when a `safety-settings.gs` in your project sets `DRY_RUN` to `'false'`. A run that is in progress finishes with the old settings. Settings you have already set keep their values:
 
 - An `UNPROCESSED_QUERY` keeps working, because `optIn()` sets `SCOPE_PRESET` to `custom`. Without one, only new mail is processed from then on.
 - An old purge trigger stays and does nothing, unless you had set `RETENTION_PURGE_ENABLED` to `true`. Then the purge still runs, but trashes nothing until `DRY_RUN` is `false` and `TRASH_ENABLED` is `true`.

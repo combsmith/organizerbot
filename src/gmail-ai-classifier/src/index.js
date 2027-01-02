@@ -7557,6 +7557,8 @@ function skipsHeldThread_(labelNames, settings, thread) {
       id: id,
       edit: {},
       action: '',
+      // The hold ends with a newer message, so this thread is unchanged.
+      note: previewAttempts_(known, known.fingerprint) > 0 ? known.note : '',
       reason: 'A live run leaves it as it is',
     })
   }
@@ -8187,6 +8189,22 @@ function previewAttempts_(known, fingerprint) {
   return match ? Number(match[1]) : 0
 }
 
+/**
+ * The saved fingerprint of a row, or a value that matches no saved one when the
+ * thread has a newer message since. The purge has no fingerprint of its own.
+ */
+function purgeFingerprint_(thread, known) {
+  const saved = known.fingerprint || ''
+  if (!saved) return saved
+  let newest = ''
+  try {
+    newest = threadMessageIds_(thread).pop() || ''
+  } catch {
+    return saved
+  }
+  return saved.split(':')[1] === newest ? saved : 'changed:' + newest
+}
+
 /** False when a dry run leaves this thread out. `variant`: null without Gemini. */
 function mayPreviewThread_(thread, config, variant) {
   const run = activeRun_
@@ -8209,7 +8227,7 @@ function mayPreviewThread_(thread, config, variant) {
   const attempts = previewAttempts_(
     known,
     variant === null
-      ? known.fingerprint
+      ? purgeFingerprint_(thread, known)
       : threadFingerprint_(thread, config, variant)
   )
   if (variant === null && known.status !== 'failed') return true
@@ -11094,13 +11112,15 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
                   entryMd
                 )
                 assertClean_(entryMd, 'new entry for ' + notePath)
-                appendMarkdownEntryToGitHubRepo(
+                const isWritten = appendMarkdownEntryToGitHubRepo(
                   notePath,
                   entryMd,
                   'feat(ingestion): ' + subject,
                   Object.assign({}, services, { mayChange: mayChange_ })
                 )
-                if (!run.isHalted) noteNotReversed_('GitHub notes')
+                if (isWritten && !run.isHalted) {
+                  noteNotReversed_('GitHub notes')
+                }
               }
             } catch (ghErr) {
               console.warn(

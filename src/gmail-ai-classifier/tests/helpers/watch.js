@@ -26,9 +26,10 @@ function isChange(path, name, args) {
 /**
  * The services, with `interrupt` called at service call number `at`: before it
  * when it reads the pause flag, so that it is seen, and otherwise after it. 0
- * means never.
+ * means never. With `isEachFileGuarded` (a safe install), every file created
+ * after it needs a guard of its own.
  */
-function watchServices(services, at, interrupt) {
+function watchServices(services, at, interrupt, isEachFileGuarded = false) {
   let count = 0
   let firstSheetCall = 0
   let isInterrupted = false
@@ -54,7 +55,9 @@ function watchServices(services, at, interrupt) {
       return target.apply(self, args)
     }
     if (isChange(path, name, args)) {
-      if (isInterrupted && !isInChange) startedAfter.push(path)
+      const isNewFile =
+        isEachFileGuarded && (name === 'createFile' || name === 'makeCopy')
+      if (isInterrupted && (!isInChange || isNewFile)) startedAfter.push(path)
       isInChange = true
     }
     try {
