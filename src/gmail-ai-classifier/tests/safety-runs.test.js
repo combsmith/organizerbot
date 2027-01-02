@@ -2493,4 +2493,122 @@ describe.each(COPIES)('%s', (_name, mod) => {
       expect(later.actions).toEqual(['trash'])
     })
   })
+
+  describe('what stays after undo is made last', () => {
+    const SENDER = { from: 'news@example.net' }
+    const filtersOf = (account) => account.services.Gmail.filters
+    const note = (account) => account.rows('Runs')[0]?.Note ?? ''
+
+    test('a filter is made once the change to the thread is done', () => {
+      const thread = createThread(SENDER)
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE,
+        gemini: ARCHIVE,
+      })
+      const { Filters } = account.services.Gmail.Users.Settings
+      const seen = []
+      jest.spyOn(Filters, 'create').mockImplementation(() => {
+        seen.push([account.rows('Journal')[0]?.Status, thread.has('INBOX')])
+      })
+      const [result] = batch(account, [thread])
+      expect(seen).toEqual([['done', false]])
+      expect(result.filterCreated).toBe(true)
+      expect(note(account)).toMatch(/Settings > Filters and Blocked Addresses/)
+    })
+
+    test.each([
+      ['a new message', (_account, thread) => thread.reply('b@example.net')],
+      ['a pause', (account) => mod.pauseAll(account.services)],
+    ])('%s that stops the change also stops the filter', (_why, event) => {
+      const thread = createThread(SENDER)
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE,
+        gemini: ARCHIVE,
+      })
+      let isFirst = true
+      thread.refresh = () => {
+        if (isFirst) event(account, thread)
+        isFirst = false
+      }
+      const [result] = batch(account, [thread])
+      expect(thread.labelNames()).toEqual([])
+      expect(result).toMatchObject({
+        status: 'not_changed',
+        filterCreated: false,
+      })
+      expect(filtersOf(account)).toEqual([])
+      expect(note(account)).not.toMatch(/filter/i)
+    })
+
+    test.each([
+      ['sender', { PROTECTED_SENDERS: 'news@example.net' }, []],
+      ['label', { PROTECTED_LABELS: 'Mine' }, ['Mine']],
+    ])('a protected %s gets no filter and no plan for one', (...args) => {
+      const [, properties, labels] = args
+      const thread = createThread({ ...SENDER, labels })
+      const preview = openAccount({ properties, gemini: KEEP })
+      batch(preview, [thread])
+      expect(preview.rows('Plan')[0].Action).not.toMatch(/filter/i)
+
+      const live = openAccount({
+        properties: { ...LIVE, ...properties },
+        gemini: KEEP,
+      })
+      const [result] = batch(live, [thread])
+      expect(result).toMatchObject({
+        status: 'classified',
+        filterCreated: false,
+      })
+      expect(thread.labelNames()).toContain('Finance/Banking')
+      expect(filtersOf(live)).toEqual([])
+    })
+
+    test('a filter is still made when an attachment has to be retried', () => {
+      const thread = statement(SENDER)
+      const account = openAccount({ properties: LIVE, gemini: KEEP })
+      account.services.DriveApp = null
+      const [result] = batch(account, [thread])
+      expect(result).toMatchObject({
+        status: 'attachment_persistence_failed',
+        filterCreated: true,
+      })
+      expect(thread.labelNames()).toContain('AI/Needs-Retry')
+    })
+
+    test('Runs names a saved file that failed after it was made', () => {
+      const thread = statement(SENDER)
+      const account = openAccount({ properties: LIVE, gemini: KEEP })
+      const { store } = account.drive
+      const { formatDate } = account.services.Utilities
+      account.services.Utilities.formatDate = (...args) => {
+        if (Object.values(store).some(({ name }) => /pdf$/.test(name))) {
+          throw new Error('Service error')
+        }
+        return formatDate(...args)
+      }
+      const [result] = batch(account, [thread])
+      expect(result.status).toBe('attachment_persistence_failed')
+      expect(note(account)).toMatch(/saved attachments/)
+    })
+
+    test('an existing install makes the filter when it always did', () => {
+      const thread = statement(SENDER)
+      const properties = { PROTECTED_SENDERS: 'news@example.net' }
+      const account = existingAccount({ properties, gemini: KEEP })
+      const { Filters } = account.services.Gmail.Users.Settings
+      const filesThen = []
+      jest.spyOn(Filters, 'create').mockImplementation(() => {
+        filesThen.push(Object.keys(account.drive.store).length)
+      })
+      const filesBefore = Object.keys(account.drive.store).length
+      const [result] = batch(account, [thread])
+      expect(result.filterCreated).toBe(true)
+      expect(filesThen).toEqual([filesBefore])
+      expect(Object.keys(account.drive.store).length).toBeGreaterThan(
+        filesBefore
+      )
+    })
+  })
 })

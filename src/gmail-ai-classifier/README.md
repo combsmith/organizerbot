@@ -57,7 +57,7 @@ Run one of these in the Apps Script editor. None of them undoes changes already 
   - the Apps Script project, its settings and its keys, including `GEMINI_API_KEY` and `GITHUB_PAT`;
   - the review Sheet, so that undo still works;
   - all labels, mail, folders, files and GitHub notes;
-  - **Gmail filters, which keep labelling new mail.** The 5-minute run creates none, but `processThreadBatch()` does if you run it yourself. Remove them in Gmail under **Settings → Filters and Blocked Addresses**.
+  - **Gmail filters, which keep labelling new mail.** The 5-minute run creates none, but `processThreadBatch()` does if you run it yourself. On a new or opted-in install it makes one only after the change to the thread is done, and none for a protected thread. Remove them in Gmail under **Settings → Filters and Blocked Addresses**.
 - **`stopAllTriggers()`** deletes every trigger **you** have in the project, including any you added for other functions. It is kept for existing users.
 
 ---
@@ -192,7 +192,7 @@ To undo a run:
 2. Set the Script Property `SAFETY_UNDO_RUN_ID` to that ID and run `undoRun()`. Without an ID, it lists the latest runs in the log.
 3. The tool is paused now, so that it does not repeat the changes. Change your settings, then run `resumeAll()`.
 
-Undo restores labels, inbox, Trash, unread state and tab of threads, and the name, folder, description and `ai_*` properties of files. It leaves alone what you changed since, and says so in the `Note` column. It also never removes a label that is in `PROTECTED_LABELS`. It does not reverse these, and the `Runs` tab notes when a run made them: Gmail filters, attachments saved to Drive, and GitHub notes. New labels and folders stay too. Google deletes mail in Trash after 30 days, and then it cannot be restored.
+Undo restores labels, inbox, Trash, unread state and tab of threads, and the name, folder, description and `ai_*` properties of files. It leaves alone what you changed since, and says so in the `Note` column. It also never removes a label that is in `PROTECTED_LABELS`. It does not reverse these, and the `Runs` tab notes when a run made them: Gmail filters, attachments saved to Drive, and GitHub notes. A filter stays after an undo and keeps adding its label to new mail from that sender. It does nothing else to that mail. Remove it in Gmail under **Settings → Filters and Blocked Addresses**. New labels and folders stay too. Google deletes mail in Trash after 30 days, and then it cannot be restored.
 
 An existing install that has not opted in has no journal, so its runs cannot be undone.
 

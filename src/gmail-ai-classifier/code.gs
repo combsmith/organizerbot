@@ -1269,7 +1269,10 @@ function createPermanentGmailFilter(
         '[createPermanentGmailFilter] Permanent filter created for label:',
         labelName
       )
-      noteNotReversed_('Gmail filters')
+      noteNotReversed_(
+        'Gmail filters (remove them in Gmail under Settings > Filters and ' +
+          'Blocked Addresses)'
+      )
       return true
     } catch (e) {
       console.error(
@@ -2835,10 +2838,21 @@ function processThreadBatch_(threads, config, services) {
     }
 
     let filterCreated = false
-    if (
+    // Undo does not remove a filter. So where changes are recorded, it waits until
+    // the change to the thread is done, and a protected thread gets none.
+    const isExistingInstall = config.safetySettings.mode === 'legacy'
+    const wantsFilter =
       primaryTag &&
-      classification.confidence >= config.autoFilterConfidenceThreshold
-    ) {
+      classification.confidence >= config.autoFilterConfidenceThreshold &&
+      (isExistingInstall || !changes.isProtected())
+    const createFilter = () =>
+      createPermanentGmailFilter(
+        sender,
+        primaryTag,
+        services.Gmail,
+        services.GmailApp
+      )
+    if (wantsFilter) {
       if (isDry) {
         changes.say(
           'Create a Gmail filter from ' +
@@ -2846,14 +2860,16 @@ function processThreadBatch_(threads, config, services) {
             ' to ' +
             primaryTag
         )
-      } else {
-        filterCreated = createPermanentGmailFilter(
-          sender,
-          primaryTag,
-          services.Gmail,
-          services.GmailApp
-        )
+      } else if (isExistingInstall) {
+        filterCreated = createFilter()
       }
+    }
+    const commitChanges = function () {
+      const isMade = changes.commit()
+      if (isMade && wantsFilter && !isDry && !isExistingInstall) {
+        filterCreated = createFilter()
+      }
+      return isMade
     }
 
     const savedAttachments = persistCanonicalAttachmentsToDrive(
@@ -2883,7 +2899,7 @@ function processThreadBatch_(threads, config, services) {
             retryErr.message
         )
       }
-      archived = changes.commit() && archived
+      archived = commitChanges() && archived
       results.push({
         threadId: threadId,
         status: 'attachment_persistence_failed',
@@ -2896,7 +2912,7 @@ function processThreadBatch_(threads, config, services) {
       return
     }
 
-    const isDone = changes.commit()
+    const isDone = commitChanges()
     archived = isDone && archived
     results.push({
       threadId: threadId,
@@ -6416,6 +6432,7 @@ function extractZipArchiveToSubfolder(
       }
       assertMayChange_()
       const extractedFile = archiveFolder.createFile(entryBlob)
+      noteNotReversed_('saved attachments')
       const extractedId =
         typeof extractedFile.getId === 'function' ? extractedFile.getId() : ''
       const extractedUrl =
@@ -6554,7 +6571,6 @@ function unzipExistingDriveArchive_(fileIdOrName, targetFolder, services) {
     services,
     { sourceFileName: zipFile.getName() }
   )
-  if (extracted.length > 0) noteNotReversed_('saved attachments')
   return extracted
 }
 
@@ -6831,6 +6847,7 @@ function persistCanonicalAttachmentsToDrive_(
 
         assertMayChange_()
         const file = targetFolder.createFile(newFileBlob)
+        noteNotReversed_('saved attachments')
         const fileId = typeof file.getId === 'function' ? file.getId() : ''
         const fileUrl =
           typeof file.getUrl === 'function'
@@ -6927,8 +6944,6 @@ function persistCanonicalAttachmentsToDrive_(
       }
     })
   })
-
-  if (savedFiles.length > 0) noteNotReversed_('saved attachments')
 
   // Previously saved duplicates are exposed (non-enumerable) so retry completion
   // can index every attachment without changing the "newly saved" result.
@@ -8233,7 +8248,7 @@ function endClassifierRun_(run) {
           : {}
       )
     )
-    const notReversed = [...run.notReversed].join(', ')
+    const notReversed = [...run.notReversed].sort().join(', ')
     finish(() =>
       safetyCloseRun(run.sheetRun, {
         geminiRequests: run.requests,
@@ -9074,6 +9089,7 @@ function openThreadChanges_(thread, config, services) {
       if (isHold) run.endedHolds.set(threadIdOf_(thread), false)
     },
     isEmpty: () => steps.size === 0,
+    isProtected: () => refusalOf('archive') !== null,
     wasRefused: () => wasRefused,
   }
   run.changes = changes
