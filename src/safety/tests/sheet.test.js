@@ -821,6 +821,95 @@ describe('recording before changing', () => {
     })
   })
 
+  test('a change that says it was not started is not recorded as made', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    const stopped = {
+      ...fileChange(install, { name: 'b.pdf' }),
+      apply: () => {
+        throw Object.assign(new Error('Not started: paused'), {
+          isNotStarted: true,
+        })
+      },
+    }
+    const [result] = sheet.safetyApplyChanges(run, [stopped])
+    expect(result.status).toBe('skipped')
+    expect(rowsOf(install, 'Journal')).toMatchObject([
+      { Status: 'undone', Note: 'Not started: paused' },
+    ])
+    expect(install.services.Drive.__files.f1.name).toBe('scan.pdf')
+  })
+
+  test.each([
+    [
+      'the run stops',
+      () => {
+        throw Object.assign(new Error('Not started: out of time'), {
+          isNotStarted: true,
+        })
+      },
+      'Not started: out of time',
+    ],
+    [
+      'a pause that ends again',
+      (install) => safety.safetyPauseAll(install),
+      'Not started, because the tool was paused',
+    ],
+  ])('after %s the rest of the group is not even read', (_what, stop, note) => {
+    const install = classifier()
+    const { run } = openRun(install)
+    const ids = ['x1', 'x2', 'x3', 'x4']
+    const items = ids.map((id) => {
+      install.services.Gmail.__threads[id] = [message('m' + id, ['INBOX'])]
+      return { ...archive(install, id), apply: jest.fn() }
+    })
+    items[0].apply = () => stop(install)
+    const { Threads } = install.services.Gmail.Users
+    const get = jest.spyOn(Threads, 'get')
+    const { getProperty } = install.script
+    jest.spyOn(install.script, 'getProperty').mockImplementation((key) => {
+      const value = getProperty(key)
+      // The owner resumes the tool right after the run saw the pause.
+      if (key === 'SAFETY_PAUSED' && value !== null) {
+        install.script.deleteProperty(key)
+      }
+      return value
+    })
+    const results = sheet.safetyApplyChanges(run, items)
+    const isStopped = results.slice(1).map((r) => [r.status, r.note])
+    expect(isStopped).toEqual(Array(3).fill(['skipped', note]))
+    items.slice(1).forEach((i) => expect(i.apply).not.toHaveBeenCalled())
+    const readsOf = (id) => get.mock.calls.filter((c) => c.includes(id)).length
+    expect(readsOf('x4')).toBeLessThan(readsOf('x1'))
+    const statuses = rowsOf(install, 'Journal').map((row) => row.Status)
+    expect(statuses).not.toContain('pending')
+    expect(statuses.slice(1)).toEqual(['undone', 'undone', 'undone'])
+  })
+
+  test('a pause that comes while an item is read again stops its change', () => {
+    const install = ingester()
+    const { run } = openRun(install)
+    const change = {
+      ...fileChange(install, { name: 'b.pdf' }),
+      apply: jest.fn(),
+    }
+    const { get } = install.services.Drive.Files
+    const read = get.getMockImplementation()
+    get.mockImplementation((...args) => {
+      // Recorded already, so this is the read right before the change.
+      if (rowsOf(install, 'Journal').length > 0) {
+        install.services.PropertiesService.getScriptProperties().setProperty(
+          'SAFETY_PAUSED',
+          '[]'
+        )
+      }
+      return read(...args)
+    })
+    const [result] = sheet.safetyApplyChanges(run, [change])
+    expect(result.status).toBe('skipped')
+    expect(change.apply).not.toHaveBeenCalled()
+  })
+
   test('undo saves a newer entry before it reverses an older one', () => {
     const install = ingester()
     const { run } = openRun(install)

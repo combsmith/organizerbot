@@ -36,7 +36,9 @@
  *                      'CATEGORY_UPDATES') }. File or folder: { name, parentId,
  *                      trash, description, properties (null removes one) }
  *   action, reason     the edit in plain words, and the rule behind it
- *   apply              live run only: function that makes exactly this change
+ *   apply              live run only: function that makes exactly this change. An
+ *                      error with `isNotStarted` says that it changed nothing
+ *                      and that the run has stopped: no later item is started
  *   skipUnchanged      live run only, optional: when nothing would change, the
  *                      item is 'done' without a journal row
  *   status, note, failureNote, fingerprint, aiResult, rulesHash   dry run only,
@@ -900,16 +902,12 @@ function safetyApplyGroup(run, items) {
   }
   run.isRecorded = true
 
+  // Once the run has stopped, the rest of the group is not even read: that could
+  // take longer than the run has left, and then no result would be saved.
+  let stopped = null
   for (const { item, entry, result } of recorded) {
-    let wasPaused = true
-    try {
-      wasPaused = safetyIsPaused(install)
-    } catch (error) {
-      skip(result, error)
-      continue
-    }
-    if (wasPaused) {
-      skip(result, 'Not started, because the tool was paused')
+    if (stopped) {
+      skip(result, stopped)
       continue
     }
     // The owner may have edited the item while earlier changes were made. Undo
@@ -923,6 +921,13 @@ function safetyApplyGroup(run, items) {
         )
         continue
       }
+      // Last, because a pause may have come while the item was read. Once seen it
+      // counts for the whole group, even if an install function ends it.
+      if (safetyIsPaused(install)) {
+        stopped = 'Not started, because the tool was paused'
+        skip(result, stopped)
+        continue
+      }
     } catch (error) {
       skip(result, error)
       continue
@@ -931,6 +936,11 @@ function safetyApplyGroup(run, items) {
       item.apply()
       result.status = 'done'
     } catch (error) {
+      if (error && error.isNotStarted) {
+        stopped = error
+        skip(result, error)
+        continue
+      }
       result.status = 'failed'
       result.note = safetyErrorText(error)
     }

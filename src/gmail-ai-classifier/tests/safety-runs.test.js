@@ -1857,6 +1857,480 @@ describe.each(COPIES)('%s', (_name, mod) => {
     })
   })
 
+  describe('what the second review of this change found', () => {
+    const OLD = { from: 'news@example.net' }
+    const RECENT = { date: new Date('2026-06-14T00:00:00Z') }
+    /** Purges three threads, with `event` when the last one is looked at. */
+    const purgeWith = (event, options = {}) => {
+      const threads = [0, 1, 2].map((n) =>
+        createThread({ ...OLD, id: 't' + n })
+      )
+      const account = openAccount({
+        threads,
+        properties: LIVE_TRASH,
+        ...options,
+      })
+      const { getLabels } = threads[2]
+      threads[2].getLabels = () => {
+        threads[2].getLabels = getLabels
+        event(threads, account)
+        return getLabels()
+      }
+      return { account, threads, result: purge(account) }
+    }
+
+    test('a purge that saw a pause leaves its queue, even if the pause ends', () => {
+      const isPaused = { now: false }
+      const threads = [0, 1, 2].map((n) =>
+        createThread({ ...OLD, id: 't' + n })
+      )
+      const account = openAccount({ threads, properties: LIVE_TRASH })
+      const { getProperty } = account.script
+      const { getMessages } = threads[1]
+      threads[1].getMessages = () => {
+        isPaused.now = true
+        return getMessages()
+      }
+      // One read sees the pause. Then an install function has ended it.
+      account.script.getProperty = (key) => {
+        if (key !== 'SAFETY_PAUSED' || !isPaused.now) return getProperty(key)
+        isPaused.now = false
+        threads[1].getMessages = getMessages
+        return '[]'
+      }
+      expect(purge(account).trashedCount).toBe(0)
+      threads.forEach((thread) => expect(thread.actions).toEqual([]))
+      expect(account.rows('Journal')).toEqual([])
+      // The next purge starts with the threads that were left.
+      expect(getProperty('RETENTION_PURGE_OFFSET')).toBe(null)
+      expect(purge(account).trashedCount).toBe(3)
+    })
+
+    test.each([
+      ['a new message', (t) => t.reply('news@example.net'), {}],
+      ['a star', (t) => (t.hasStarredMessages = () => true), {}],
+      [
+        'a label of the classifier',
+        (t) => t.addLabel({ getName: () => 'Finance/Banking' }),
+        {},
+      ],
+      [
+        'a reply of the owner',
+        (t) => t.reply('owner@example.com'),
+        { TRASH_ENABLED: 'false' },
+      ],
+    ])('%s keeps a thread that waits in the queue', (_what, edit, more) => {
+      const { account, threads, result } = purgeWith(([first]) => edit(first), {
+        properties: { ...LIVE_TRASH, ...more },
+      })
+      expect(result.trashedCount).toBe(more.TRASH_ENABLED ? 0 : 2)
+      expect(threads[0].actions).toEqual([])
+      expect(threads[0].labelNames()).not.toContain(HOLD_LABEL)
+      expect(account.rows('Journal').map((row) => row.Status)).toEqual([
+        'failed',
+        'done',
+        'done',
+      ])
+    })
+
+    test('mail that arrives while Gemini answers stops the trash', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE_TRASH,
+        gemini: () => {
+          if (thread.messages.length === 1) thread.reply('friend@example.com')
+          return TRASH
+        },
+      })
+      process(account)
+      expect(thread.actions).toEqual([])
+      expect(account.rows('Journal')[0].Status).toBe('failed')
+    })
+
+    test('nothing is changed while the pause cannot be read', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE_TRASH,
+        gemini: () => {
+          const { getProperty } = account.script
+          account.script.getProperty = (key) => {
+            if (key === 'SAFETY_PAUSED') throw new Error('Service error')
+            return getProperty(key)
+          }
+          return TRASH
+        },
+      })
+      process(account)
+      expect(thread.actions).toEqual([])
+      expect(thread.labelNames()).toEqual([])
+      expect(account.scriptLock.held).toBe(false)
+    })
+
+    test('no file is saved while the pause cannot be read', () => {
+      const account = openAccount({ threads: [], properties: LIVE })
+      const thread = statement(RECENT)
+      const { getProperty } = account.script
+      account.gmail.search.mockImplementation(mailbox([thread]))
+      account.services.classifyFn = () => {
+        account.script.getProperty = (key) => {
+          if (key === 'SAFETY_PAUSED') throw new Error('Service error')
+          return getProperty(key)
+        }
+        return { ...KEEP }
+      }
+      process(account)
+      expect(account.drive.created).toEqual([])
+    })
+
+    test('a pause stops an archive that is being unpacked', () => {
+      const thread = statement({
+        ...RECENT,
+        attachments: [createAttachment('docs.zip')],
+      })
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE,
+        gemini: KEEP,
+      })
+      account.services.Utilities.unzip = () =>
+        ['one.pdf', 'two.pdf'].map((name) => createAttachment(name, name))
+      const { created } = account.drive
+      created.push = (...names) => {
+        if (/one/.test(names[0])) mod.pauseAll(account.services)
+        return Array.prototype.push.apply(created, names)
+      }
+      const cache = { get: () => null, put: jest.fn(), remove: jest.fn() }
+      account.services.CacheService = { getScriptCache: () => cache }
+      process(account)
+      // A pause is no failure of this thread.
+      const keys = [...cache.put.mock.calls, ...cache.remove.mock.calls]
+      expect(keys.flat().join()).not.toMatch(/retry_count_/)
+      expect(created.join()).toMatch(/one/)
+      expect(created.join()).not.toMatch(/two/)
+      expect(thread.labelNames()).not.toContain('Processed')
+    })
+
+    test.each(['statement.pdf', 'docs.zip'])(
+      'a pause stops the copies of %s, which two threads share',
+      (name) => {
+        const HOUSE = {
+          ...KEEP,
+          canonicalDomain: '01_Household',
+          canonical_label: '01_Household',
+          subLabel: 'Household/Property',
+        }
+        // What is made in Drive when the first thread gets another label.
+        const madeWith = (pauseAfter) => {
+          forgetThreads()
+          let answer = HOUSE
+          const threads = ['a', 'b'].map((id) =>
+            createThread({
+              ...RECENT,
+              id,
+              attachments: [createAttachment(name)],
+            })
+          )
+          const account = openAccount({
+            threads,
+            properties: LIVE,
+            gemini: () => answer,
+          })
+          account.services.Utilities.unzip = () => [
+            createAttachment('one.pdf', 'one'),
+          ]
+          batch(account, threads)
+          const { created } = account.drive
+          const before = created.length
+          created.push = (...names) => {
+            Array.prototype.push.apply(created, names)
+            if (created.length - before === pauseAfter) {
+              mod.pauseAll(account.services)
+            }
+          }
+          answer = KEEP
+          account.gmail.search.mockImplementation(mailbox([threads[0]]))
+          reclassify(account)
+          return created.slice(before)
+        }
+        const all = madeWith(0)
+        expect(all.at(-1)).toMatch(/^file/)
+        for (let n = 1; n < all.length; n++) {
+          expect(madeWith(n)).toEqual(all.slice(0, n))
+        }
+      }
+    )
+
+    test('a pause stops a Gmail filter', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: { ...LIVE, AUTO_FILTER_THRESHOLD: '0.5' },
+        gemini: KEEP,
+      })
+      const { Filters } = account.services.Gmail.Users.Settings
+      const create = jest.spyOn(Filters, 'create')
+      const list = jest.spyOn(Filters, 'list').mockImplementation(() => {
+        mod.pauseAll(account.services)
+        return {}
+      })
+      batch(account, [thread])
+      expect(list).toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+    })
+
+    test('the purge lists a thread that Gemini could not classify', () => {
+      const thread = createThread({ ...OLD, ...RECENT })
+      const account = openAccount({
+        threads: [thread],
+        properties: { TRASH_ENABLED: 'true', RETENTION_PURGE_ENABLED: 'true' },
+        gemini: () => null,
+      })
+      const preview = () => {
+        process(account)
+        account.script.deleteProperty('GEMINI_BACKOFF_UNTIL')
+      }
+      for (let i = 0; i < 3; i++) preview()
+      thread.getLastMessageDate = () => new Date('2020-01-01T00:00:00Z')
+      purge(account)
+      expect(account.rows('Plan')).toMatchObject([
+        { Function: PURGE, Status: 'planned', Action: 'Move to trash' },
+      ])
+      // And the 5-minute run does not send it to Gemini once more.
+      account.requests.gemini.length = 0
+      preview()
+      expect(account.requests.gemini).toEqual([])
+      expect(account.rows('Plan')[0].Status).toBe('planned')
+    })
+
+    test('a preview after a live run shows that a held thread is skipped', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({ threads: [thread], gemini: TRASH })
+      process(account)
+      expect(account.rows('Plan')[0].Status).toBe('planned')
+      account.script.setProperty('DRY_RUN', 'false')
+      process(account)
+      expect(thread.labelNames()).toContain(HOLD_LABEL)
+      account.script.setProperty('DRY_RUN', 'true')
+      process(account)
+      expect(account.rows('Plan')[0].Status).toBe('no change')
+    })
+
+    test('a filed thread is not planned again when a setting changes', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: { PROTECTED_SENDERS: 'sender@example.com' },
+        gemini: TRASH,
+      })
+      process(account)
+      account.script.setProperty('DRY_RUN', 'false')
+      process(account)
+      expect(thread.labelNames()).toContain('Processed')
+      account.script.setProperty('DRY_RUN', 'true')
+      account.script.setProperty('PROTECTED_SENDERS', '')
+      process(account)
+      expect(account.rows('Plan')[0].Status).toBe('no change')
+      account.script.setProperty('DRY_RUN', 'false')
+      process(account)
+      expect(thread.labelNames()).not.toContain(HOLD_LABEL)
+    })
+
+    test.each([
+      ['waits for the review of the owner', ['L:AI/Manual-Review']],
+      ['is filed and starred', ['L:Processed', 'STARRED']],
+    ])('a thread that %s is not planned again', (_what, labelIds) => {
+      const thread = createThread({ ...RECENT, subject: 'Offer Letter' })
+      const account = openAccount({ threads: [thread], gemini: TRASH })
+      process(account)
+      expect(account.rows('Plan')[0].Status).toBe('planned')
+      thread.modify(labelIds, [])
+      account.script.setProperty('PROTECTED_LABELS', 'Mine')
+      // No search of a live run finds it.
+      account.gmail.search.mockImplementation(() => [])
+      process(account)
+      expect(account.rows('Plan')).toMatchObject([
+        { Status: 'no change', Action: '' },
+      ])
+    })
+
+    test('an answer that another function stored is no plan for mail in review', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: { TRASH_ENABLED: 'true' },
+        gemini: TRASH,
+      })
+      process(account)
+      expect(account.rows('Plan')[0].Action).toMatch(/trash/)
+      thread.modify(['L:AI/Manual-Review'], [])
+      // The other function previews it, and the 5-minute run finds a new reply.
+      account.script.setProperty('PROTECTED_LABELS', 'Mine')
+      process(account)
+      expect(account.rows('Plan')[0].Action).toBe('')
+      account.script.setProperty('DRY_RUN', 'false')
+      process(account)
+      expect(thread.actions).toEqual([])
+    })
+
+    test('a filed thread with an unread message that has no star is planned', () => {
+      const thread = createThread({
+        ...RECENT,
+        subject: 'Offer Letter',
+        from: ['a@example.com', 'b@example.com'],
+        labels: ['Processed'],
+      })
+      thread.messages[0].labelIds.push('STARRED')
+      const account = openAccount({ threads: [thread], gemini: TRASH })
+      process(account)
+      const [{ Status: status }] = account.rows('Plan')
+      account.script.setProperty('PROTECTED_LABELS', 'Mine')
+      account.gmail.search.mockImplementation(() => [])
+      process(account)
+      expect(status).toBe('planned')
+      expect(account.rows('Plan')[0].Status).toBe('planned')
+    })
+
+    test.each([TRASH, ARCHIVE])(
+      'an existing install finishes the thread it is changing (%#)',
+      (answer) => {
+        const labelsAfter = (pauseAt) => {
+          forgetThreads()
+          const threads = ['t0', 't1'].map((id) =>
+            createThread({ ...RECENT, id, labels: ['Household/Property'] })
+          )
+          const account = existingAccount({ threads, gemini: answer })
+          const { addLabel } = threads[0]
+          let count = 0
+          threads[0].addLabel = (label) => {
+            addLabel(label)
+            if (++count === pauseAt) mod.pauseAll(account.services)
+          }
+          process(account)
+          expect(count).toBeGreaterThan(1)
+          return threads.map((t) => t.messages[0].labelIds.slice().sort())
+        }
+        const [whole] = labelsAfter(0)
+        const [first, second] = labelsAfter(1)
+        expect(first).toEqual(whole)
+        expect(second).not.toContain('L:Processed')
+      }
+    )
+
+    test('a purge that is out of time does not read the rest of its queue', () => {
+      const threads = Array.from({ length: 6 }, (_, n) =>
+        createThread({ ...OLD, id: 't' + n })
+      )
+      const account = openAccount({ threads, properties: LIVE_TRASH })
+      const { moveToTrash } = threads[0]
+      let readsBefore = null
+      const { get } = account.services.Gmail.Users.Threads
+      threads[0].moveToTrash = () => {
+        moveToTrash()
+        jest.setSystemTime(Date.now() + 330 * 1000)
+        readsBefore = get.mock.calls.length
+      }
+      purge(account)
+      expect(threads.map((t) => t.has('TRASH'))).toEqual(
+        threads.map((_t, n) => n === 0)
+      )
+      const statuses = account.rows('Journal').map((row) => row.Status)
+      expect(statuses).toEqual(['done', ...Array(5).fill('undone')])
+      // The first thread after the stop, and no other.
+      const later = get.mock.calls.slice(readsBefore).map((call) => call[1])
+      expect(new Set(later)).toEqual(new Set(['t1']))
+    })
+
+    test('a thread that cannot be opened does not stop the preview', () => {
+      const threads = [0, 1].map((n) =>
+        createThread({ ...RECENT, id: 't' + n })
+      )
+      const account = openAccount({ threads, gemini: ARCHIVE })
+      process(account)
+      account.script.setProperty('PROTECTED_SENDERS', 'example.com')
+      threads.shift()
+      const open = account.gmail.getThreadById.getMockImplementation()
+      account.gmail.search.mockImplementation(() => [])
+      account.gmail.getThreadById.mockImplementation((id) => {
+        if (id === 't0') throw new Error('Invalid argument')
+        return open(id)
+      })
+      process(account)
+      const actions = account.rows('Plan').map((row) => row.Action)
+      expect(actions[0]).toBe('')
+      expect(actions[1]).toMatch(/Add label/)
+      expect(actions[1]).not.toMatch(/Archive/)
+    })
+
+    test.each([
+      ['NOTE_EXCLUDED_SUBLABELS', 'Finance/*'],
+      ['AUTO_FILTER_THRESHOLD', '0.5'],
+      ['ALLOW_DYNAMIC_SUBFOLDERS', 'true'],
+      ['GITHUB_PAT', 'token'],
+    ])('a change of %s marks the plan as out of date', (key, value) => {
+      const thread = createThread(RECENT)
+      const account = openAccount({ threads: [thread], gemini: ARCHIVE })
+      process(account)
+      const [{ 'Rules hash': hash }] = account.rows('Plan')
+      account.script.setProperty(key, value)
+      process(account)
+      expect(account.rows('Plan')[0]['Rules hash']).not.toBe(hash)
+    })
+
+    test.each([
+      ['true', true],
+      ['false', false],
+    ])(
+      'with the purge %s, old held mail is left to it: %s',
+      (value, isLeft) => {
+        const thread = createThread({ labels: [HOLD_LABEL, 'Processed'] })
+        const account = openAccount({
+          threads: [thread],
+          properties: { ...LIVE_TRASH, RETENTION_PURGE_ENABLED: value },
+          gemini: TRASH,
+        })
+        process(account)
+        const query = account
+          .queries()
+          .find((q) => q.includes('label:' + HOLD_TERM))
+        expect(query.includes('newer_than:2y')).toBe(isLeft)
+      }
+    )
+
+    test('Runs says what undo does not reverse, also when the counters break', () => {
+      const thread = statement(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE,
+        gemini: () => {
+          account.script.setProperty('SAFETY_DAILY_COUNTERS', '{}')
+          return KEEP
+        },
+      })
+      process(account)
+      expect(account.rows('Runs')[0].Note).toMatch(/saved attachments/)
+      expect(account.scriptLock.held).toBe(false)
+    })
+
+    test('reclassify stops when it cannot mark threads as processed', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({
+        threads: [thread],
+        properties: LIVE_TRASH,
+        gemini: TRASH,
+      })
+      const create = account.gmail.createLabel.getMockImplementation()
+      account.gmail.createLabel.mockImplementation((name) => {
+        if (name === 'Processed') throw new Error('Quota')
+        return create(name)
+      })
+      expect(() => reclassify(account)).toThrow('No label Processed')
+      expect(thread.actions).toEqual([])
+      expect(account.scriptLock.held).toBe(false)
+    })
+  })
+
   describe('pause, resume and uninstall', () => {
     test.each([
       ['a new', openAccount, LIVE_TRASH],

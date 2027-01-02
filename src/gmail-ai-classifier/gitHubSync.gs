@@ -186,6 +186,10 @@ function appendMarkdownEntryToGitHubRepo(
       )
       return true
     }
+    if (result === 'STOPPED') {
+      console.log('[gitHubSync] No note: the run was stopped.')
+      return false
+    }
     // Configuration and size failures cannot succeed on retry.
     if (result === 'NOT_CONFIGURED' || result === 'FILE_TOO_LARGE') {
       break
@@ -446,6 +450,10 @@ function executeGitHubCommit(
       muteHttpExceptions: true,
     }
 
+    // The classifier's guard: no note is written after a pause.
+    if (services && services.mayChange && !services.mayChange()) {
+      return 'STOPPED'
+    }
     var putRes = urlFetchApp.fetch(url, putOptions)
     var putStatus = putRes.getResponseCode()
 

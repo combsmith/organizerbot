@@ -792,6 +792,31 @@ describe('GitHub Sync & Rule 6 Mojibake Guards', () => {
       expect(result).toBe(false)
     })
 
+    test('writes no note, and does not try again, once the run may change nothing', () => {
+      const fetch = jest.fn(() => ({
+        getResponseCode: () => 404,
+        getContentText: () => '',
+      }))
+      const services = {
+        UrlFetchApp: { fetch },
+        PropertiesService: {
+          getScriptProperties: () => ({ getProperty: () => 'token' }),
+        },
+        mayChange: () => false,
+      }
+      expect(
+        appendMarkdownEntryToGitHubRepo(
+          'household/finances/index.md',
+          '### 2026-09-12 — New Entry',
+          'feat(ingestion): New Entry',
+          services
+        )
+      ).toBe(false)
+      expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual([
+        'get',
+      ])
+    })
+
     test('appendMarkdownEntryToGitHubRepo returns false after exhausting retries on persistent conflict', () => {
       jest.useFakeTimers()
       try {

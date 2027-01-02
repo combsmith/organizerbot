@@ -818,6 +818,8 @@ function getThreadRetryCount_(thread, cache) {
  */
 function incrementThreadRetryCount_(thread, cache) {
   if (!thread || !cache || typeof cache.put !== 'function') return 1
+  // A pause is no failure of this thread.
+  if (activeRun_?.isHalted) return 1
   var threadId = typeof thread.getId === 'function' ? thread.getId() : ''
   if (!threadId) return 1
   var count = getThreadRetryCount_(thread, cache) + 1
@@ -834,6 +836,7 @@ function incrementThreadRetryCount_(thread, cache) {
  */
 function clearThreadRetryCount_(thread, cache) {
   if (!thread || !cache || typeof cache.remove !== 'function') return
+  if (activeRun_?.isHalted) return
   var threadId = typeof thread.getId === 'function' ? thread.getId() : ''
   if (!threadId) return
   try {
@@ -927,6 +930,8 @@ function ensureGmailLabel(labelName, gmailApp, gmailAdvanced) {
     }
   }
 
+  // A stand-in after a pause: whatever would use the label is not done either.
+  if (!mayChange_()) return { getName: () => labelName }
   try {
     if (gmailAdvanced?.Users?.Labels?.create) {
       try {
@@ -1028,6 +1033,7 @@ function createPermanentGmailFilter(
       )
     }
 
+    if (!mayChange_()) return false
     const filterBody = {
       criteria: { from: cleanSender },
       action: { addLabelIds: [targetLabel.getId()] },
@@ -2441,8 +2447,8 @@ function processThreadBatch_(threads, config, services) {
     }
     const isHeld =
       config.safetySettings.trashEnabled === false &&
-      isHeldBack_(threadLabelNames_(thread), config.safetySettings, thread)
-    if (isHeld || !mayTakeNextItem_(services)) {
+      skipsHeldThread_(threadLabelNames_(thread), config.safetySettings, thread)
+    if (isHeld || !mayTakeNextItem_(services, thread)) {
       results.push({ threadId: threadId, status: isHeld ? 'held' : 'stopped' })
       return
     }
@@ -3453,7 +3459,8 @@ function auditEmailClassifications(customConfig, customServices) {
       !isDry &&
       config.auditDigestEmail &&
       gmail &&
-      typeof gmail.sendEmail === 'function'
+      typeof gmail.sendEmail === 'function' &&
+      !isClassifierPaused_(services)
     ) {
       try {
         gmail.sendEmail(
@@ -4849,10 +4856,10 @@ function getOrCreateChildFolder_(parentFolder, folderName, lockService) {
     scriptLockDepth_++
   }
   try {
-    return (
-      getExistingChildFolder_(parentFolder, folderName) ||
-      parentFolder.createFolder(folderName)
-    )
+    const found = getExistingChildFolder_(parentFolder, folderName)
+    if (found) return found
+    assertMayChange_()
+    return parentFolder.createFolder(folderName)
   } finally {
     if (acquired) {
       scriptLockDepth_ = Math.max(0, scriptLockDepth_ - 1)
@@ -5414,6 +5421,7 @@ function extractZipArchiveToSubfolder(
       if (entryBlob && typeof entryBlob.setName === 'function') {
         entryBlob.setName(safeEntryName)
       }
+      assertMayChange_()
       const extractedFile = archiveFolder.createFile(entryBlob)
       const extractedId =
         typeof extractedFile.getId === 'function' ? extractedFile.getId() : ''
@@ -6216,6 +6224,7 @@ function createOrReconcileMissingBackfillFileLive_(
         lookupSpec.newFileBlob,
         services
       )
+      assertMayChange_()
       const createdFile = targetFolder.createFile(lookupSpec.newFileBlob)
       noteNotReversed_('saved attachments')
       if (createdFile && typeof createdFile.setDescription === 'function') {
@@ -6273,6 +6282,7 @@ function relocateMatchedAttachmentFile_(
     if (isShared) {
       // Shared via cross-thread dedup: keep the source for the
       // other thread(s) and place a copy in the new folder.
+      assertMayChange_()
       destFile = fileToMove.makeCopy(destFileName, newFolder)
       noteNotReversed_('saved attachments')
     } else {
@@ -6567,6 +6577,7 @@ function persistCanonicalAttachmentsToDrive_(
             finalName
         )
 
+        assertMayChange_()
         const file = targetFolder.createFile(newFileBlob)
         const fileId = typeof file.getId === 'function' ? file.getId() : ''
         const fileUrl =
@@ -6905,7 +6916,7 @@ function auditAndBackfillCanonicalAttachments_(
 
     const thread = threads[i]
     if (!thread) continue
-    if (activeRun_ && !mayTakeNextItem_(services)) break
+    if (activeRun_ && !mayTakeNextItem_(services, thread)) break
     if (isPreview) {
       activeRun_.handled.add(threadIdOf_(thread))
       if (!mayPreviewThread_(thread, cfg, '')) continue
@@ -7517,6 +7528,25 @@ function isHeldBack_(labelNames, settings, thread) {
   )
 }
 
+/** As isHeldBack_, for a thread the run looks at. Plan then says it is skipped. */
+function skipsHeldThread_(labelNames, settings, thread) {
+  if (!isHeldBack_(labelNames, settings, thread)) return false
+  const run = activeRun_
+  const id = threadIdOf_(thread)
+  const known = run.isDry ? run.plan.items.get(id) : null
+  const isOpen = ['planned', 'out of date'].includes(known?.status)
+  if (isOpen && known.functionName === run.name) {
+    planItem_(run, {
+      type: 'thread',
+      id: id,
+      edit: {},
+      action: '',
+      reason: 'A live run leaves it as it is',
+    })
+  }
+  return true
+}
+
 /**
  * Finds the held threads that got a newer message, which ends the hold (ADR
  * decision 1). Only the journal knows which messages a thread had, so without it
@@ -7571,11 +7601,12 @@ function releasedHoldsQuery_(gmail, scope, config) {
     console.warn('[safety] Could not look for held threads: ' + e.message)
   }
   if (!label || label.getName() !== CLASSIFIER_HOLD_LABEL_) return ''
-  // The purge looks at older threads itself.
+  // The purge, if it is on, looks at older threads itself.
   const query =
     'label:' +
     gmailLabelSearchTerm_(CLASSIFIER_HOLD_LABEL_) +
-    ' newer_than:2y -label:' +
+    (settings.retentionPurgeEnabled === true ? ' newer_than:2y' : '') +
+    ' -label:' +
     gmailLabelSearchTerm_(config.manualReviewLabel || 'AI/Manual-Review')
   return settings.scopePreset === 'custom'
     ? query
@@ -7635,6 +7666,8 @@ const CLASSIFIER_LIMITS_ = {
   dryRunClaimMs: 6 * 60 * 1000,
   // Apps Script ends a run after 6 minutes. This leaves time to save.
   runMs: 270 * 1000,
+  // After this no change is started either, such as one that waited in a queue.
+  changeMs: 320 * 1000,
   scriptLockWaitMs: 30 * 1000,
   attempts: 3,
   planBatch: 10,
@@ -7820,12 +7853,21 @@ function beginClassifierRun_(name, config, services) {
     lock: null,
     sheetRun: null,
     stopReason: null,
+    // Set when nothing more may be changed. It stays set, even if the pause ends.
+    isHalted: false,
+    // On an existing install: the current thread was changed, so it is finished.
+    hasChangedItem: false,
+    // The message IDs of each thread when the run first looked at it.
+    seenIds: new Map(),
     startedAt: Date.now(),
     day: '',
     requests: 0,
     items: 0,
     itemsBefore: 0,
     unsavedItems: 0,
+    processedLabel: config.processedLabel,
+    retryLabel: config.retryLabel,
+    manualReviewLabel: config.manualReviewLabel || 'AI/Manual-Review',
     // What undo does not reverse, for the Runs tab.
     notReversed: new Set(),
     endedHolds: new Map(),
@@ -7834,6 +7876,7 @@ function beginClassifierRun_(name, config, services) {
     plan: null,
     rulesHash: '',
     planned: [],
+    plannedEdits: new Map(),
     isPlanSaved: true,
     saidPlanIsFull: false,
     hasRefreshed: false,
@@ -7894,13 +7937,24 @@ function releaseRunLock_(run) {
 /** Saves what the run still holds, then releases its lock. */
 function endClassifierRun_(run) {
   if (!run) return
-  try {
-    if (run.isDry) {
+  // One part that fails must not stop the next: the owner has to know what undo
+  // does not reverse.
+  const finish = function (part) {
+    try {
+      part()
+    } catch (e) {
+      console.error('[' + run.name + '] Could not finish the run: ' + e.message)
+    }
+  }
+  if (run.isDry) {
+    finish(function () {
       planLeftAlone_(run)
       flushPlan_(run)
       saveDryRunCursors_(run)
-    }
-    if (run.sheetRun) {
+    })
+  }
+  if (run.sheetRun) {
+    finish(() =>
       addToDailyCounters_(
         run,
         run.isDry
@@ -7910,18 +7964,17 @@ function endClassifierRun_(run) {
             }
           : {}
       )
-      const notReversed = [...run.notReversed].join(', ')
+    )
+    const notReversed = [...run.notReversed].join(', ')
+    finish(() =>
       safetyCloseRun(run.sheetRun, {
         geminiRequests: run.requests,
         note: notReversed ? 'Undo does not reverse: ' + notReversed : '',
       })
-    }
-  } catch (e) {
-    console.error('[' + run.name + '] Could not finish the run: ' + e.message)
-  } finally {
-    activeRun_ = null
-    releaseRunLock_(run)
+    )
   }
+  activeRun_ = null
+  releaseRunLock_(run)
 }
 
 /**
@@ -7939,11 +7992,56 @@ function withClassifierRun_(name, config, services, stopped, action) {
   }
 }
 
-/** Whether the run may look at one more item. Counts it. */
-function mayTakeNextItem_(services) {
+/** Stops every further change of the run, also those that wait in a queue. */
+function haltRun_(run, reason) {
+  run.isHalted = true
+  stopRun_(run, reason)
+}
+
+/**
+ * The one guard before every change to the account: false once the tool is paused
+ * or uninstalled, or the run is nearly out of time. Call it last, with nothing
+ * read between it and the change. An existing install makes the changes to a
+ * thread one by one, and finishes a thread that it has started to change.
+ */
+function mayChange_() {
   const run = activeRun_
+  if (!run || run.hasChangedItem) return true
+  if (!run.isHalted) {
+    let isPaused = true
+    try {
+      isPaused = isClassifierPaused_(run.install.services)
+    } catch (e) {
+      console.error('[safety] Could not read SAFETY_PAUSED: ' + e.message)
+    }
+    if (isPaused) {
+      haltRun_(run, 'the tool was paused.')
+    } else if (
+      run.sheetRun &&
+      Date.now() - run.startedAt > CLASSIFIER_LIMITS_.changeMs
+    ) {
+      haltRun_(run, 'it is out of time. The next run goes on.')
+    }
+  }
+  if (run.isHalted) return false
+  run.hasChangedItem = !run.sheetRun
+  return true
+}
+
+/** As mayChange_, but throws. The journal then says that nothing was started. */
+function assertMayChange_() {
+  if (mayChange_()) return
+  const error = new Error('Not started: ' + activeRun_.stopReason)
+  error.isNotStarted = true
+  throw error
+}
+
+/** Whether the run may look at one more item. Counts it. */
+function mayTakeNextItem_(services, thread) {
+  const run = activeRun_
+  run.hasChangedItem = false
   if (!run.stopReason && isClassifierPaused_(services)) {
-    stopRun_(run, 'the tool was paused.')
+    haltRun_(run, 'the tool was paused.')
   }
   if (!run.stopReason && run.sheetRun) {
     if (run.isDry && run.items >= CLASSIFIER_LIMITS_.dryRunItems) {
@@ -7957,7 +8055,20 @@ function mayTakeNextItem_(services) {
   if (run.stopReason) return false
   run.items++
   run.unsavedItems++
+  if (run.sheetRun && !run.isDry) noteSeenMessages_(run, thread)
   return true
+}
+
+/**
+ * Remembers the messages the decision is about. Mail that comes after this, while
+ * Gemini answers or the thread waits in a queue, stops the change.
+ */
+function noteSeenMessages_(run, thread) {
+  try {
+    run.seenIds.set(threadIdOf_(thread), threadMessageIds_(thread))
+  } catch {
+    // The messages are read again when the change is recorded.
+  }
 }
 
 /** Counts one request to Gemini before it is sent. False when none is left. */
@@ -7998,6 +8109,15 @@ function classifierRulesHash_(config) {
       config.nonprofitSenderDomains,
       config.nonprofitSubjectTerms,
       config.promoSenderTerms,
+      config.noteExcludedSubLabels,
+      config.autoFilterConfidenceThreshold,
+      config.customSublabelFolderMap,
+      config.allowDynamicSubfolders,
+      config.processedLabel,
+      config.retryLabel,
+      config.manualReviewLabel,
+      Boolean(config.githubToken),
+      settings.scopePreset === 'custom' ? config.customUnprocessedQuery : '',
     ])
   )
 }
@@ -8020,14 +8140,15 @@ function threadFingerprint_(thread, config, variant) {
 
 /** In how many runs a thread has failed, as its Note says. */
 function previewAttempts_(known, fingerprint) {
-  // A settings change marks a failed row 'out of date', but keeps its count.
-  if (!known || !['failed', 'out of date'].includes(known.status)) return 0
+  // The note counts them, not the status: a settings change marks a failed row
+  // 'out of date', and the purge plans a thread that Gemini could not classify.
+  if (!known) return 0
   if (known.fingerprint && known.fingerprint !== fingerprint) return 0
   const match = /^Attempt (\d+) of/.exec(known.note)
   return match ? Number(match[1]) : 0
 }
 
-/** False when a dry run leaves this thread out. */
+/** False when a dry run leaves this thread out. `variant`: null without Gemini. */
 function mayPreviewThread_(thread, config, variant) {
   const run = activeRun_
   if (!run.isDry) return true
@@ -8044,10 +8165,15 @@ function mayPreviewThread_(thread, config, variant) {
     run.saidPlanIsFull = true
     return false
   }
+  // What Gemini could not classify is no failure of the purge.
+  if (variant === null && known?.functionName !== run.name) return true
   const attempts = previewAttempts_(
     known,
-    threadFingerprint_(thread, config, variant)
+    variant === null
+      ? known.fingerprint
+      : threadFingerprint_(thread, config, variant)
   )
+  if (variant === null && known.status !== 'failed') return true
   if (attempts >= CLASSIFIER_LIMITS_.attempts) {
     if (known.status === 'out of date') {
       // A rule that needs no request may classify it now. Without one it is
@@ -8142,7 +8268,39 @@ function planUnclassified_(thread, config, variant, wasSent) {
   }
 }
 
-function planItem_(run, item) {
+/** The edits that two steps of one run make to a thread, as one edit. */
+function joinEdits_(first, next) {
+  const edit = Object.assign({}, first, next)
+  const join = (key, opposite) =>
+    (first[key] || [])
+      .filter((name) => !(next[opposite] || []).includes(name))
+      .concat(next[key] || [])
+  edit.addLabels = [...new Set(join('addLabels', 'removeLabels'))]
+  edit.removeLabels = [...new Set(join('removeLabels', 'addLabels'))]
+  if (next.archive || next.trash) delete edit.moveToInbox
+  if (next.moveToInbox) {
+    delete edit.archive
+    delete edit.trash
+  }
+  return edit
+}
+
+/** As `item`, after what an earlier step of this run plans for the thread. */
+function withEarlierSteps_(run, item) {
+  const earlier = run.plannedEdits.get(item.id)
+  const actions = [earlier?.action, item.action].filter(Boolean)
+  const joined = earlier
+    ? Object.assign({}, item, {
+        edit: joinEdits_(earlier.edit, item.edit),
+        action: [...new Set(actions)].join('; then '),
+      })
+    : item
+  if (Object.keys(item.edit).length > 0) run.plannedEdits.set(item.id, joined)
+  return joined
+}
+
+function planItem_(run, newItem) {
+  const item = withEarlierSteps_(run, newItem)
   const known = run.plan.items.get(item.id)
   const hasEdit = Object.keys(item.edit).length > 0 || Boolean(item.status)
   // Another function may still plan a change for it.
@@ -8154,9 +8312,15 @@ function planItem_(run, item) {
   ) {
     return
   }
+  const isPurge = run.name === 'purgeExpiredEmailsByRetentionPolicy'
   const row = {
     fingerprint: known ? known.fingerprint : '',
     aiResult: known ? known.aiResult : '',
+    // Or the 5-minute run would send the thread to Gemini 3 more times.
+    note:
+      isPurge && previewAttempts_(known, known?.fingerprint) > 0
+        ? known.note
+        : '',
     failureNote:
       'Attempt ' +
       (previewAttempts_(known, known && known.fingerprint) + 1) +
@@ -8169,7 +8333,7 @@ function planItem_(run, item) {
   run.plan.items.set(item.id, {
     functionName: run.name,
     status: item.status || 'planned',
-    note: item.note || '',
+    note: row.note || '',
     fingerprint: row.fingerprint,
     aiResult: row.aiResult,
     rulesHash: row.rulesHash,
@@ -8233,6 +8397,8 @@ function saveDryRunCursors_(run) {
  * checked for one thread, so there it does.
  */
 function isInMailScope_(thread, settings) {
+  // No search finds it there.
+  if (typeof thread.isInTrash === 'function' && thread.isInTrash()) return false
   if (settings.scopePreset === 'new-mail') {
     const last = getThreadLastMessageTimestamp_(thread)
     return last === 0 || last >= Number(settings.scopeStart) * 1000
@@ -8241,6 +8407,40 @@ function isInMailScope_(thread, settings) {
     return threadLabelNames_(thread).includes(settings.scopeTestLabel)
   }
   return true
+}
+
+/**
+ * How the 5-minute run finds a thread that it previewed before: 'search', 'sweep'
+ * (the second search, where filed mail is not sent to Gemini) or null once it
+ * is filed and read or starred, left the inbox, or waits for the owner's review.
+ * A new reply is found by the search itself. Other functions and an own query of
+ * the owner cannot be checked for one thread.
+ */
+function howStillFound_(run, thread) {
+  const { scopePreset, trashEnabled } = run.settings
+  if (
+    run.name !== 'processEmailsWithAiClassifier' ||
+    !['new-mail', 'test-label'].includes(scopePreset)
+  ) {
+    return 'search'
+  }
+  const names = threadLabelNames_(thread)
+  // Every search leaves these to the owner.
+  if (names.includes(run.manualReviewLabel)) return null
+  const isHeld = names.includes(CLASSIFIER_HOLD_LABEL_)
+  if (names.includes(run.retryLabel) || (isHeld && trashEnabled)) {
+    return 'search'
+  }
+  if (!names.includes(run.processedLabel)) {
+    return scopePreset === 'test-label' || thread.isInInbox() ? 'search' : null
+  }
+  // The second search takes no starred message.
+  const isSwept =
+    thread.isInInbox() &&
+    thread
+      .getMessages()
+      .some((message) => message.isUnread() && !message.isStarred())
+  return isSwept ? 'sweep' : null
 }
 
 /** The threads of this function whose Plan rows were made with other settings. */
@@ -8255,10 +8455,20 @@ function findOutOfDateThreads_(run, gmail) {
     .map(([id]) => id)
   const threads = []
   for (const id of ids) {
-    const thread = gmail.getThreadById(id)
-    const fits = thread && isInMailScope_(thread, run.settings)
-    if (fits) {
-      run.refreshing.add(id)
+    let found = null
+    let thread = null
+    try {
+      thread = gmail.getThreadById(id)
+      if (thread && isInMailScope_(thread, run.settings)) {
+        found = howStillFound_(run, thread)
+      }
+    } catch (e) {
+      // One thread that is gone must not stop every dry run.
+      console.warn('[safety] Could not open ' + id + ': ' + e.message)
+    }
+    if (found) {
+      if (found === 'sweep') run.sweepIds.add(id)
+      else run.refreshing.add(id)
       threads.push(thread)
     } else {
       planItem_(run, {
@@ -8266,7 +8476,9 @@ function findOutOfDateThreads_(run, gmail) {
         id: id,
         edit: {},
         action: '',
-        reason: 'Outside the scope set by SCOPE_PRESET',
+        reason:
+          'Filed, starred, left for your review or gone since, or outside the ' +
+          'scope set by SCOPE_PRESET, so a live run does not find it',
       })
     }
   }
@@ -8286,10 +8498,10 @@ function collectDryRunThreads_(
   { sweepQuery = '', isFirstStep = false } = {}
 ) {
   const run = activeRun_
+  run.sweepIds = new Set()
   const outOfDate = isFirstStep ? [] : findOutOfDateThreads_(run, gmail)
   const cursors = readDryRunCursors_(run)
   const found = new Map()
-  run.sweepIds = new Set()
   queries.forEach(function (query) {
     const key = run.name + ':' + computeStringHash(query)
     const ids = []
@@ -8310,6 +8522,7 @@ function collectDryRunThreads_(
         if (found.has(id)) continue
         found.set(id, thread)
         if (query === sweepQuery) run.sweepIds.add(id)
+        else run.sweepIds.delete(id)
       }
       isEnd = page.length < size
     }
@@ -8380,6 +8593,8 @@ function openThreadChanges_(thread, config, services) {
   const reasons = []
   let isHold = false
   let placeAction = null
+  let wasRefused = false
+  let reasonToKeep = null
   // A label this run adds counts for the protection check too.
   const threadAfter = {
     getMessages: () => thread.getMessages(),
@@ -8391,7 +8606,8 @@ function openThreadChanges_(thread, config, services) {
   // A later step with the same key replaces the earlier one.
   const step = function (key, text, edit, make) {
     if (!isRecorded) {
-      make()
+      if (mayChange_()) make()
+      else wasRefused = true
       return
     }
     steps.delete(key)
@@ -8411,6 +8627,10 @@ function openThreadChanges_(thread, config, services) {
   const changes = {
     because: (text) => reasons.push(text),
     say: (text) => step('say ' + text, text, {}, () => {}),
+    /** `read` gives a reason to keep the thread, asked again before the change. */
+    unless: function (read) {
+      reasonToKeep = read
+    },
     addLabel: function (label) {
       if (!label) return false
       const name = label.getName ? label.getName() : String(label)
@@ -8500,9 +8720,10 @@ function openThreadChanges_(thread, config, services) {
     /** What the journal and Plan record, and how to do it. */
     toItem: function () {
       const recordedIds =
-        typeof thread.getMessages === 'function'
+        run.seenIds.get(threadIdOf_(thread)) ||
+        (typeof thread.getMessages === 'function'
           ? threadMessageIds_(thread)
-          : null
+          : null)
       const edit = {}
       for (const { edit: part } of steps.values()) {
         for (const [key, value] of Object.entries(part)) {
@@ -8533,6 +8754,9 @@ function openThreadChanges_(thread, config, services) {
           // Mail may have arrived while the change was recorded.
           const late = placeAction ? refusalOf(placeAction) : null
           if (late) throw new Error('No ' + placeAction + ': ' + late)
+          const keep = reasonToKeep ? reasonToKeep() : null
+          if (keep) throw new Error('Kept: ' + keep)
+          assertMayChange_()
           for (const { make } of steps.values()) make()
         },
       }
@@ -8543,6 +8767,7 @@ function openThreadChanges_(thread, config, services) {
       if (isHold) run.endedHolds.set(threadIdOf_(thread), false)
     },
     isEmpty: () => steps.size === 0,
+    wasRefused: () => wasRefused,
   }
   run.changes = changes
   return changes
@@ -8552,7 +8777,7 @@ function openThreadChanges_(thread, config, services) {
 function commitThreadChanges_(list) {
   const run = activeRun_
   run.changes = null
-  if (!run.sheetRun) return list.map(() => true)
+  if (!run.sheetRun) return list.map((changes) => !changes.wasRefused())
   if (run.isDry) {
     list.forEach(function (changes) {
       const item = changes.toItem()
@@ -8564,6 +8789,10 @@ function commitThreadChanges_(list) {
   }
   const made = new Map()
   const open = list.filter((changes) => !changes.isEmpty())
+  // Nothing of a queue is recorded or changed after a pause.
+  if (open.length > 0 && !mayChange_()) {
+    return list.map((changes) => changes.isEmpty())
+  }
   const results = safetyApplyChanges(
     run.sheetRun,
     open.map((changes) => changes.toItem())
@@ -8599,6 +8828,7 @@ function noteNotReversed_(what) {
  */
 function editDriveItem_(entity, type, edit, action, apply) {
   if (!recordsFileEdits_()) {
+    assertMayChange_()
     apply()
     return
   }
@@ -8610,7 +8840,10 @@ function editDriveItem_(entity, type, edit, action, apply) {
       action: action,
       reason: 'Filed with its thread',
       skipUnchanged: true,
-      apply: apply,
+      apply: function () {
+        assertMayChange_()
+        apply()
+      },
     },
   ])
   if (result.status !== 'done') {
@@ -8918,10 +9151,9 @@ function relocateZipExtractedFolder_(
       while (extFiles.hasNext()) {
         const ef = extFiles.next()
         if (isShared && typeof ef.makeCopy === 'function') {
-          ef.makeCopy(
-            typeof ef.getName === 'function' ? ef.getName() : '',
-            destExtractedFolder
-          )
+          const copyName = typeof ef.getName === 'function' ? ef.getName() : ''
+          assertMayChange_()
+          ef.makeCopy(copyName, destExtractedFolder)
         } else if (typeof ef.moveTo === 'function') {
           moveDriveItem_(
             ef,
@@ -9175,7 +9407,7 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
     }
 
     const thread = threads[i]
-    if (!mayTakeNextItem_(services)) break
+    if (!mayTakeNextItem_(services, thread)) break
     run.handled.add(threadIdOf_(thread))
     const threadId =
       typeof thread.getId === 'function'
@@ -9205,7 +9437,7 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
       })
     }
 
-    if (isHeldBack_(rawLabels, cfg.safetySettings, thread)) continue
+    if (skipsHeldThread_(rawLabels, cfg.safetySettings, thread)) continue
     if (!mayPreviewThread_(thread, cfg, '')) continue
 
     let classification = null
@@ -9367,7 +9599,12 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
       changes.releaseHold()
 
       if (cfg.processedLabel && typeof thread.addLabel === 'function') {
-        changes.addLabel(ensureLabel_(cfg.processedLabel, gmail))
+        const processedLabel = ensureLabel_(cfg.processedLabel, gmail)
+        if (!processedLabel) {
+          // Every thread would be filed again and again.
+          throw new Error('No label ' + cfg.processedLabel + ', so it stopped.')
+        }
+        changes.addLabel(processedLabel)
       }
 
       // Drive attachment relocation & backfill
@@ -9754,7 +9991,7 @@ function revertAndQueueMissedCareerEmails_(gmail, cfg, scope, services) {
     findEndedHolds_(threads, cfg.safetySettings)
     for (let i = 0; i < threads.length; i++) {
       const thread = threads[i]
-      if (!mayTakeNextItem_(services)) break
+      if (!mayTakeNextItem_(services, thread)) break
       run.handled.add(threadIdOf_(thread))
       if (!mayPreviewThread_(thread, cfg, '')) continue
       if (isThreadSentOrRepliedByUser(thread, cfg.userAccountEmail)) {
@@ -10068,6 +10305,34 @@ function isWholeThreadRetentionEligible_(thread, services) {
   return true
 }
 
+/** Why the purge keeps a thread, or null when it may go. */
+function retentionExemption_(thread, config, services, coreDomainLabels) {
+  const labels =
+    typeof thread.getLabels === 'function' ? thread.getLabels() || [] : []
+  // Safety Shield 1: a Core Household Domain label or any classifier sub-label.
+  const isFiled = labels.some(function (label) {
+    const name =
+      typeof label.getName === 'function' ? label.getName() : String(label)
+    return (
+      coreDomainLabels.some((domain) => name.indexOf(domain) !== -1) ||
+      // Exempt only canonical taxonomy sub-labels (e.g. Finance/Banking);
+      // operational (AI/*, Retention/*) and arbitrary user nested labels do not exempt.
+      (name.indexOf('/') !== -1 &&
+        Boolean(resolveCanonicalDomainFromLabels([name], coreDomainLabels)))
+    )
+  })
+  if (isFiled) return 'it has a label of the classifier'
+  // Safety Shield 2: the user sent a message or replied in this thread.
+  if (isThreadSentOrRepliedByUser(thread, config.userAccountEmail)) {
+    return 'you wrote in it'
+  }
+  // Safety Shield 3: Gmail returns a thread when ANY message matches the query,
+  // so verify the whole conversation is old and unstarred before trashing it.
+  return isWholeThreadRetentionEligible_(thread, services)
+    ? null
+    : 'not all of it is old promotions, social or forum mail without a star'
+}
+
 /**
  * Automatically purges emails older than their category retention policy (2 years for Promotions/Social/Forums).
  * Core household domains (01_Household - 07_Community_NonProfit), Primary, Updates, Starred, and User Replied/Sent threads are 100% EXEMPT.
@@ -10171,63 +10436,30 @@ function purgeExpiredEmailsByRetentionPolicy_(config, services, gmail) {
     }
 
     for (let i = 0; i < threads.length; i++) {
-      if (!mayTakeNextItem_(services)) break
+      if (!mayTakeNextItem_(services, threads[i])) break
       totalFound++
       try {
         const thread = threads[i]
         if (!thread) continue
-        if (!mayPreviewThread_(thread, config, '')) {
+        if (!mayPreviewThread_(thread, config, null)) {
           pageRemainingCount++
           continue
         }
-        if (isHeldBack_(threadLabelNames_(thread), settings, thread)) {
+        if (
+          settings.trashEnabled === false &&
+          isHeldBack_(threadLabelNames_(thread), settings, thread)
+        ) {
           pageRemainingCount++
           continue
         }
-        const labels =
-          typeof thread.getLabels === 'function' ? thread.getLabels() || [] : []
-        let isExempt = false
-
-        // Safety Shield 1: Check if thread contains any Core Household Domain label
-        // OR any classifier sub-label.
-        for (let l = 0; l < labels.length; l++) {
-          const labelName =
-            typeof labels[l].getName === 'function'
-              ? labels[l].getName()
-              : String(labels[l])
-          for (let cd = 0; cd < coreDomainLabels.length; cd++) {
-            if (labelName.indexOf(coreDomainLabels[cd]) !== -1) {
-              isExempt = true
-              break
-            }
-          }
-          if (isExempt) break
-          // Exempt only canonical taxonomy sub-labels (e.g. Finance/Banking);
-          // operational (AI/*, Retention/*) and arbitrary user nested labels do not exempt.
-          if (
-            labelName.indexOf('/') !== -1 &&
-            resolveCanonicalDomainFromLabels([labelName], coreDomainLabels)
-          ) {
-            isExempt = true
-            break
-          }
-        }
-
-        // Safety Shield 2: Check if user sent a message or replied in this thread
-        if (!isExempt) {
-          if (isThreadSentOrRepliedByUser(thread, config.userAccountEmail)) {
-            isExempt = true
-          }
-        }
-
-        // Safety Shield 3: Gmail returns a thread when ANY message matches the query,
-        // so verify the whole conversation is old and unstarred before trashing it.
-        if (!isExempt && !isWholeThreadRetentionEligible_(thread, services)) {
-          isExempt = true
-        }
+        const readExemption = () =>
+          retentionExemption_(thread, config, services, coreDomainLabels)
+        let isExempt = readExemption() !== null
 
         // Safety Shield 4: PROTECTED_SENDERS and PROTECTED_LABELS
         const changes = openThreadChanges_(thread, config, services)
+        // The thread waits for the rest of its page, and may be edited meanwhile.
+        if (!isExempt) changes.unless(readExemption)
         const outcome = isExempt ? null : changes.trash()
         if (!outcome) isExempt = true
         changes.because(
@@ -10240,7 +10472,7 @@ function purgeExpiredEmailsByRetentionPolicy_(config, services, gmail) {
         if (!isExempt && run.sheetRun) {
           pending.push({ changes: changes, outcome: outcome })
         } else if (!isExempt) {
-          countOutcome(outcome)
+          if (changes.commit()) countOutcome(outcome)
         } else {
           changes.commit()
           exemptedCount++
@@ -10266,7 +10498,8 @@ function purgeExpiredEmailsByRetentionPolicy_(config, services, gmail) {
     commitThreadChanges_(pending.map(({ changes }) => changes)).forEach(
       function (isDone, i) {
         if (isDone) countOutcome(pending[i].outcome)
-        else pageRemainingCount++
+        // After a pause the next purge starts with the threads that were left.
+        else if (!run.isHalted) pageRemainingCount++
       }
     )
 
@@ -10559,8 +10792,8 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
         )
         break
       }
-      if (!mayTakeNextItem_(services)) break
       const thread = threads[i]
+      if (!mayTakeNextItem_(services, thread)) break
       const isSweepThread =
         isSecondarySweep || (run.isDry && run.sweepIds.has(threadIdOf_(thread)))
       run.handled.add(threadIdOf_(thread))
@@ -10614,12 +10847,17 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
         }
       }
       sweepRetainedCount++
-      if (isHeldBack_(threadLabels, config.safetySettings, thread)) continue
+      if (skipsHeldThread_(threadLabels, config.safetySettings, thread))
+        continue
       if (!mayPreviewThread_(thread, config, '')) continue
 
       let classification =
         deterministicRuleClassify_(sender, subject, snippet, thread, config) ||
-        storedClassification_(thread, config, '')
+        // A live run asks nothing about mail in manual review, or about filed
+        // mail of the second search.
+        (isManualReview || (isSweepThread && isAlreadyProcessed)
+          ? null
+          : storedClassification_(thread, config, ''))
       let usedRemoteApi = false
       // classifyWithGemini may have opened the breaker on a previous thread; skipped
       // calls must not count as failed attempts for this thread.
@@ -10805,9 +11043,9 @@ function processEmailsWithAiClassifier(customConfig, customServices) {
                   notePath,
                   entryMd,
                   'feat(ingestion): ' + subject,
-                  services
+                  Object.assign({}, services, { mayChange: mayChange_ })
                 )
-                noteNotReversed_('GitHub notes')
+                if (!run.isHalted) noteNotReversed_('GitHub notes')
               }
             } catch (ghErr) {
               console.warn(

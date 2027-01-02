@@ -50,7 +50,7 @@ Your `CUSTOM_PROMPT_RULES` text is sent too. If the first model fails, the same 
 
 Run one of these in the Apps Script editor. None of them undoes changes already made: for that, see [Undo](#undo).
 
-- **`pauseAll()`** stops the tool until you run `resumeAll()`. It removes only this tool's own triggers. A run in progress stops before its next thread, and running a function by hand does nothing while the tool is paused. `resumeAll()` puts the same triggers back. A trigger you installed before this function existed comes back on the normal schedule, so an audit that ran every 4 hours becomes daily.
+- **`pauseAll()`** stops the tool until you run `resumeAll()`. It removes only this tool's own triggers. A run in progress stops before its next thread, also when threads are waiting to be changed, and running a function by hand does nothing while the tool is paused. `resumeAll()` puts the same triggers back. A trigger you installed before this function existed comes back on the normal schedule, so an audit that ran every 4 hours becomes daily.
 - **`uninstall()`** stops the tool for good. It removes only this tool's own triggers and logs what is left. These stay in place:
   - the Apps Script project, its settings and its keys, including `GEMINI_API_KEY` and `GITHUB_PAT`;
   - the review Sheet, so that undo still works;
@@ -218,7 +218,7 @@ An existing install then works as before. `TRASH_ENABLED`, `PROTECTED_SENDERS`, 
 
 **Rolling back.** Older code ignores the settings described here, including `DRY_RUN` and the pause. Remove the triggers first, as in step 2, and leave them removed unless you accept the old behaviour: it works through your whole inbox and can run the purge.
 
-**Opting in.** Add [`safety-sheet.gs`](#new-install-or-opting-in) first, then run `optIn()` once to give an existing install the new defaults. Runs then only fill the review Sheet until you set `DRY_RUN` to `false`. Settings you have already set keep their values:
+**Opting in.** Add [`safety-sheet.gs`](#new-install-or-opting-in) first, then run `optIn()` once to give an existing install the new defaults. From the next run on, it only fills the review Sheet until you set `DRY_RUN` to `false`. If `DRY_RUN` is already `false`, it goes on changing mail, so delete that setting first if you want a preview. A run that is in progress finishes with the old settings. Settings you have already set keep their values:
 
 - An `UNPROCESSED_QUERY` keeps working, because `optIn()` sets `SCOPE_PRESET` to `custom`. Without one, only new mail is processed from then on.
 - An old purge trigger stays and does nothing, unless you had set `RETENTION_PURGE_ENABLED` to `true`. Then the purge still runs, but trashes nothing until `DRY_RUN` is `false` and `TRASH_ENABLED` is `true`.
