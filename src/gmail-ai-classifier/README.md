@@ -32,6 +32,8 @@ Read [What it changes](#what-it-changes) before you turn on the triggers: the sc
 
 **In Google Drive.** Saves eligible attachments from threads filed under one of the 7 domains, creating folders as needed. ZIP files are also unpacked. Set `SAVE_ATTACHMENTS` to `false` to save nothing.
 
+On a new or opted-in install, when `reclassifyThreadsByQuery()` cannot move a saved file to the folder of a new label, the thread keeps its old label and gets `AI/Needs-Retry` and `AI/Manual-Review`. Run the function again for that thread, then remove those two labels.
+
 **On a weekly schedule.** A purge can run on Sundays. On a new install it is off, and you install it yourself: see [The weekly purge](#the-weekly-purge). On an existing install `setupFiveMinuteTrigger()` installs it, as before. It moves Promotions, Social and Forums threads older than 2 years to Trash, up to 250 threads checked per run. See the 2-Year Category Retention Engine under [Features](#-features) for what is exempt.
 
 **In GitHub (optional).** Adds a note for each filed email with the account, sender, subject, summary and links to saved attachments.
@@ -134,7 +136,7 @@ It replaces only this module's own triggers (`processEmailsWithAiClassifier`, `a
 
 ## Safety settings
 
-These are Script Properties. `true` and `false` ignore case. A value that is not accepted is logged as `[invalid-setting]` and the cautious choice is used: the preview is on, trash and the purge are off, no attachment is saved, or no mail is processed. They apply to every function of the tool, also when you run it by hand.
+These are Script Properties. `true` and `false` ignore case. A value that is not accepted is logged as `[invalid-setting]` and the cautious choice is used: the preview is on, trash and the purge are off, no attachment is saved, or no mail is processed. They apply to every function that changes mail, files or notes, also when you run it by hand or call it from your own code. Three low-level helpers do not check them when your own code calls them: `setDriveApiPropertiesSafe()`, `resolveAttachmentName()` when you give it a Drive file, and `extractZipArchiveToSubfolder()` for `SAVE_ATTACHMENTS` only.
 
 | Script Property           | Values                                           | New install | Existing install, when unset             | What it does                                                                                                                                                             |
 | :------------------------ | :----------------------------------------------- | :---------- | :--------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

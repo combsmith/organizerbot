@@ -460,6 +460,10 @@ function computeStringHash(str, services) {
 }
 
 function classifyWithGemini(sender, subject, snippet, config, services) {
+  // It saves failures, which show an earlier use, so the mode is saved first.
+  if (!activeRun_ && hasSettings_() && !beginSafetyCheck_(services).ok) {
+    return null
+  }
   var urlFetch =
     (services && services.UrlFetchApp) ||
     (typeof UrlFetchApp !== 'undefined' ? UrlFetchApp : null)
@@ -1100,6 +1104,18 @@ function setGmailCategoryTab(
 
   var targetId = GMAIL_CATEGORY_IDS_[targetCategory]
   if (!targetId) return
+  if (!activeRun_ && hasSettings_()) {
+    // Called on its own, so it is a run of its own.
+    const cfg = startClassifierRun_()
+    if (!cfg) return
+    const change = function () {
+      const changes = openThreadChanges_(thread, cfg)
+      changes.setCategory(targetCategory, gmail)
+      changes.commit()
+    }
+    withClassifierRun_('setGmailCategoryTab', cfg, null, () => {}, change)
+    return
+  }
 
   var allCategoryIds = [
     'CATEGORY_PERSONAL',
@@ -8006,7 +8022,8 @@ function haltRun_(run, reason) {
  */
 function mayChange_() {
   const run = activeRun_
-  if (!run || run.hasChangedItem) return true
+  if (!run) return mayChangeAlone_()
+  if (run.hasChangedItem) return true
   if (!run.isHalted) {
     let isPaused = true
     try {
@@ -8028,10 +8045,31 @@ function mayChange_() {
   return true
 }
 
+/** Always true in Apps Script. Only a unit test of one function has none. */
+function hasSettings_() {
+  return (
+    typeof PropertiesService !== 'undefined' &&
+    typeof PropertiesService?.getScriptProperties === 'function'
+  )
+}
+
+/** As mayChange_, for a helper that the owner calls on its own. */
+function mayChangeAlone_() {
+  if (!hasSettings_()) return true
+  const { ok, settings } = beginSafetyCheck_()
+  if (!ok || isClassifierPaused_()) return false
+  if (settings.dryRun === false) return true
+  console.warn('[safety] Nothing was changed: DRY_RUN is on.')
+  return false
+}
+
 /** As mayChange_, but throws. The journal then says that nothing was started. */
 function assertMayChange_() {
   if (mayChange_()) return
-  const error = new Error('Not started: ' + activeRun_.stopReason)
+  const error = new Error(
+    'Not started: ' +
+      (activeRun_?.stopReason || 'the settings or a pause do not allow it.')
+  )
   error.isNotStarted = true
   throw error
 }
@@ -8067,7 +8105,8 @@ function noteSeenMessages_(run, thread) {
   try {
     run.seenIds.set(threadIdOf_(thread), threadMessageIds_(thread))
   } catch {
-    // The messages are read again when the change is recorded.
+    // Not known, so no message counts as seen and the thread is not changed.
+    run.seenIds.set(threadIdOf_(thread), [])
   }
 }
 
@@ -9505,9 +9544,10 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
 
     const attachmentsMoved = []
     let attachmentsSaved = []
+    let hasUnrecordedMove = false
 
     if (!isReportOnly) {
-      const changes = openThreadChanges_(thread, cfg, services)
+      let changes = openThreadChanges_(thread, cfg, services)
       changes.because(classificationReason_(classification))
       let primaryTag = classification.subLabel
       if (!primaryTag || isRootDomainLabel(primaryTag)) {
@@ -9646,7 +9686,6 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
 
         // Relocate existing attachments if folder path changed (including legacy dynamic folders)
         const relocatedAtts = new Set()
-        let hasUnrecordedMove = false
         if (run.isDry) {
           const hasAttachment = msgs.some((msg) =>
             getMessageAttachments_(msg).some((att) => isEligibleAttachment(att))
@@ -9825,6 +9864,22 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
           }
         }
 
+        if (hasUnrecordedMove) {
+          // The old label says where the file still is, so the thread keeps it.
+          // The 5-minute run moves no files and would save a second copy, so it
+          // has to leave the thread alone.
+          const reviewName = cfg.manualReviewLabel || 'AI/Manual-Review'
+          changes = openThreadChanges_(thread, cfg, services)
+          changes.because(
+            'A file in Drive could not be moved. Run this function again, then ' +
+              'remove ' +
+              reviewName
+          )
+          changes.addLabel(
+            ensureLabel_(reviewName, gmail, services && services.Gmail)
+          )
+        }
+
         // Persist any eligible attachments not yet preserved
         // A file that could not be moved would be saved a second time.
         const saved = hasUnrecordedMove
@@ -9866,7 +9921,7 @@ function reclassifyThreadsByQuery_(searchQuery, options, cfg, services) {
           )
         }
       }
-      if (!changes.commit()) continue
+      if (!changes.commit() || hasUnrecordedMove) continue
     }
 
     const labelChanged = oldDomain !== newDomain || oldSubLabel !== newSubLabel

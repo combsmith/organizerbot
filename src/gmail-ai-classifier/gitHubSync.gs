@@ -128,6 +128,15 @@ function resolveGitHubRepoTarget_(services) {
 }
 
 /**
+ * Asks the guard of the classifier. Own code of the owner passes none, and then
+ * the one in code.gs is asked. `onlyAlone`: do not ask the guard of a run yet.
+ */
+function mayWriteNote_(services, onlyAlone) {
+  if (services && services.mayChange) return onlyAlone || services.mayChange()
+  return typeof mayChange_ !== 'function' || mayChange_()
+}
+
+/**
  * Appends a Progressive Disclosure entry to a target markdown file via GitHub REST API.
  * Automatically creates the file with valid front-matter if it does not exist yet (HTTP 404).
  */
@@ -137,6 +146,7 @@ function appendMarkdownEntryToGitHubRepo(
   commitMessage,
   services
 ) {
+  if (!mayWriteNote_(services, true)) return false
   var props =
     (services && services.PropertiesService) ||
     (typeof PropertiesService !== 'undefined' ? PropertiesService : null)
@@ -451,7 +461,7 @@ function executeGitHubCommit(
     }
 
     // The classifier's guard: no note is written after a pause.
-    if (services && services.mayChange && !services.mayChange()) {
+    if (!mayWriteNote_(services)) {
       return 'STOPPED'
     }
     var putRes = urlFetchApp.fetch(url, putOptions)
