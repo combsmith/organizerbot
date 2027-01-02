@@ -1735,6 +1735,23 @@ describe.each(COPIES)('%s', (_name, mod) => {
       }
     })
 
+    test('a new message restarts the failure count of a purge', () => {
+      const thread = createThread(RECENT)
+      const account = openAccount({ threads: [thread], gemini: KEEP })
+      process(account)
+      account.services.Gmail.Users.Threads.get.mockImplementation(() => {
+        throw new Error('Try again later')
+      })
+      for (let i = 0; i < 4; i++) purge(account)
+      thread.reply('a@other.example.net')
+      const notes = []
+      for (let i = 0; i < 5; i++) {
+        purge(account)
+        notes.push(account.rows('Plan')[0].Note)
+      }
+      notes.forEach((note) => expect(note).not.toMatch(/Attempt [4-9] of 3/))
+    })
+
     test('a dry run with trash on lists the threads a live run held', () => {
       const thread = createThread({
         ...RECENT,
@@ -2563,6 +2580,23 @@ describe.each(COPIES)('%s', (_name, mod) => {
       })
       expect(thread.labelNames()).toContain('Finance/Banking')
       expect(filtersOf(live)).toEqual([])
+    })
+
+    test('a label added during the commit stops the filter', () => {
+      const thread = createThread(SENDER)
+      const account = openAccount({
+        threads: [thread],
+        properties: { ...LIVE, PROTECTED_LABELS: 'Mine' },
+        gemini: KEEP,
+      })
+      let isFirst = true
+      thread.refresh = () => {
+        if (isFirst) thread.addLabel({ getName: () => 'Mine' })
+        isFirst = false
+      }
+      const [result] = batch(account, [thread])
+      expect(result.filterCreated).toBe(false)
+      expect(filtersOf(account)).toEqual([])
     })
 
     test('a filter is still made when an attachment has to be retried', () => {

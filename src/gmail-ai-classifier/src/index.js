@@ -2647,7 +2647,13 @@ function processThreadBatch_(threads, config, services) {
     const commitChanges = function () {
       const isMade = changes.commit()
       if (isMade && wantsFilter && !isDry && !isExistingInstall) {
-        filterCreated = createFilter()
+        // Protection may have changed during the commit. A failed read counts
+        // as protected.
+        let isProtectedNow = true
+        try {
+          isProtectedNow = changes.isProtected()
+        } catch {}
+        if (!isProtectedNow) filterCreated = createFilter()
       }
       return isMade
     }
@@ -8241,12 +8247,28 @@ function mayPreviewThread_(thread, config, variant) {
   }
   // What Gemini could not classify is no failure of the purge.
   if (variant === null && known?.functionName !== run.name) return true
-  const attempts = previewAttempts_(
-    known,
+  const fingerprint =
     variant === null
       ? purgeFingerprint_(thread, known)
       : threadFingerprint_(thread, config, variant)
-  )
+  if (
+    variant === null &&
+    known.fingerprint &&
+    fingerprint.startsWith('changed:')
+  ) {
+    // A newer message: save its identity, drop the stale answer and restart the
+    // failure count, so that the next failure reads Attempt 1 of 3.
+    const parts = known.fingerprint.split(':')
+    parts[1] = fingerprint.slice('changed:'.length)
+    run.plan.items.set(threadIdOf_(thread), {
+      ...known,
+      fingerprint: parts.join(':'),
+      aiResult: '',
+      note: '',
+    })
+    return true
+  }
+  const attempts = previewAttempts_(known, fingerprint)
   if (variant === null && known.status !== 'failed') return true
   if (attempts >= CLASSIFIER_LIMITS_.attempts) {
     if (known.status === 'out of date') {
