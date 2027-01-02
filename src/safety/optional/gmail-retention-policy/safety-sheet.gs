@@ -77,6 +77,7 @@ const safetyRunTitles = [
 const safetyIndexColumns = 6
 const safetyTimeColumn = 3
 const safetyStatusColumn = 14
+const safetyFingerprintColumn = 16
 
 const safetyGroupSize = 50
 const safetyPlanRowLimit = 10000
@@ -738,9 +739,10 @@ function safetyPlanItems(run, items) {
 
 /**
  * Marks the Plan rows that were worked out with other settings as out of date
- * (ADR decision 6). Returns how many rows are out of date now.
+ * (ADR decision 6), and those whose Fingerprint cell `isOld` says so of. Returns
+ * how many rows are out of date now.
  */
-function safetyMarkPlanOutOfDate(run, rulesHash) {
+function safetyMarkPlanOutOfDate(run, rulesHash, isOld = () => false) {
   try {
     const tab = run.spreadsheet.getSheetByName('Plan')
     if (!tab || tab.getLastRow() <= 1) return 0
@@ -748,11 +750,11 @@ function safetyMarkPlanOutOfDate(run, rulesHash) {
       safetyCheckTitles(tab, safetySheetTitles)
       const hashes = safetyReadCells(tab, safetySheetColumns.length, 1)
       const statuses = safetyReadCells(tab, safetyStatusColumn, 1)
+      const prints = safetyReadCells(tab, safetyFingerprintColumn, 1)
       const rows = hashes.flatMap(([hash], i) => {
         const status = statuses[i]?.[0]
-        return hash && hash !== rulesHash && status !== 'out of date'
-          ? [i + 2]
-          : []
+        const isStale = hash !== rulesHash || isOld(String(prints[i][0]))
+        return hash && isStale && status !== 'out of date' ? [i + 2] : []
       })
       for (const block of safetyRowBlocks(rows)) {
         const values = block.map(() => ['out of date'])

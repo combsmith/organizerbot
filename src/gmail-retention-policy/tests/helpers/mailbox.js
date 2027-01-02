@@ -18,11 +18,43 @@ const isSimpleName = (name) => /^[\w/ -]+$/.test(name)
 // Seen in a real Gmail account: only these characters may be written as "-".
 const asSearchTerm = (name) => name.toLowerCase().replace(/[\s/"&(){}|]/g, '-')
 
+/** Whether a search holds, given what `holds(operator, value)` says of each part. */
+function searchHolds(query, holds) {
+  const words = query.match(/[(){}]|(?:[^\s"(){}]|"[^"]*")+/g)
+  const readPart = (outer) => {
+    const [, not, name, value] = /^(-?)(?:(\w+):)?(.*)$/.exec(words.shift())
+    const operator = name || outer
+    let result
+    if (value === '(' || value === '{') {
+      result = readGroup(value, operator)
+    } else if (value === '') {
+      result = readGroup(words.shift(), operator)
+    } else {
+      result = holds(operator, value)
+    }
+    return result !== (not === '-')
+  }
+  const readGroup = (start, operator) => {
+    const results = []
+    while (words.length > 0 && !/^[)}]$/.test(words[0])) {
+      const isOr = words[0] === 'OR'
+      if (isOr) words.shift()
+      const result = readPart(operator)
+      if (isOr) results.push(results.pop() || result)
+      else results.push(result)
+    }
+    words.shift()
+    return start === '{' ? results.includes(true) : !results.includes(false)
+  }
+  return readGroup('(')
+}
+
 /**
  * GmailApp over the same mail as the fake Gmail advanced service. Like Gmail,
  * search matches a thread when any ONE message meets every condition, returns
  * the newest thread first, and finds no label with brackets when it is quoted.
- * It knows label:, older_than:, from:, is:inbox and in:inbox, with "-" to negate.
+ * It knows label:, older_than:, from:, is:inbox, in:inbox, has:userlabels,
+ * has:nouserlabels and words of the subject, with "-", OR, ( ) and { }.
  */
 function createMailbox({ threads = {}, labels = {} } = {}) {
   const service = createGmailService({ threads, labels })
@@ -31,7 +63,15 @@ function createMailbox({ threads = {}, labels = {} } = {}) {
   const newest = (id) => Math.max(...threads[id].map((m) => m.date))
 
   const conditionHolds = (message, operator, value) => {
+    if (!operator) {
+      const word = value.replace(/"/g, '').toLowerCase()
+      return message.subject.toLowerCase().includes(word)
+    }
     if (operator === 'from') return message.from.includes(value)
+    if (operator === 'has' && /^(no)?userlabels$/.test(value)) {
+      const isLabelled = message.labelIds.some((id) => labels[id])
+      return isLabelled === (value === 'userlabels')
+    }
     if (operator === 'is' || operator === 'in') {
       return message.labelIds.includes(value.toUpperCase())
     }
@@ -49,13 +89,7 @@ function createMailbox({ threads = {}, labels = {} } = {}) {
     })
   }
   const matches = (message, query) =>
-    query
-      .replace(/[()]/g, ' ')
-      .match(/-?\w+:(?:"[^"]*"|\S+)/g)
-      .every((term) => {
-        const [, not, operator, value] = /^(-?)(\w+):(.*)$/.exec(term)
-        return conditionHolds(message, operator, value) !== (not === '-')
-      })
+    searchHolds(query, (...part) => conditionHolds(message, ...part))
 
   const label = (id) => ({
     getName: () => labels[id],
@@ -82,7 +116,6 @@ function createMailbox({ threads = {}, labels = {} } = {}) {
   }
 
   const gmailApp = {
-    // Brackets are dropped after label names, whose own brackets would be lost.
     search: jest.fn((query, offset, max) =>
       Object.keys(threads)
         .filter((id) =>

@@ -235,6 +235,23 @@ describe('rows worked out with other settings', () => {
     expect(install.logText()).toContain('Could not read the plan')
   })
 
+  test('are out of date too if the caller says so of their fingerprint', () => {
+    const install = dry()
+    const { run } = openRun(install)
+    const item = (id, fingerprint) => ({
+      ...archive(install, id),
+      rulesHash: 'new',
+      fingerprint,
+    })
+    sheet.safetyPlanItems(run, [item('t1', 'gone'), item('t2', 'here')])
+    const isOld = (fingerprint) => fingerprint === 'gone'
+    expect(sheet.safetyMarkPlanOutOfDate(run, 'new', isOld)).toBe(1)
+    expect(statuses(install)).toEqual([
+      ['t1', 'out of date'],
+      ['t2', 'planned'],
+    ])
+  })
+
   test('an empty Plan has none', () => {
     const { run } = openRun(dry())
     expect(sheet.safetyMarkPlanOutOfDate(run, 'new')).toBe(0)

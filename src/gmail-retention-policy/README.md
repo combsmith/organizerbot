@@ -74,18 +74,27 @@ Separate list entries with commas, such as `school.example.com, friend@example.c
 
 The rest of this section describes a new or opted-in install.
 
-**Age.** A thread is archived or trashed only when its **newest** message is older than the age in the rule. The tool reads the age from the rule's `query` (`older_than:90d`, `before:2020/1/31` and similar). A month counts as 31 days and a year as 366. If an age cannot be read, the rule does nothing and the log says so. Add the age to that rule in `config.gs`, for example `olderThan: '90d'`.
+**Age.** A thread is archived or trashed only when its **newest** message is older than the age in the rule. The tool reads the age from the rule's `query` (`older_than:90d`, `before:2020/1/31` and similar). A month counts as 31 days and a year as 366. A date counts from up to 14 hours earlier, because the time zone is not certain. If an age cannot be read, the rule does nothing and the log says so. Add the age to that rule in `config.gs`, for example `olderThan: '90d'`.
+
+**Searches.** Gmail looks at one message at a time, so a reply without the label `Retention/Permanent` can be found by `-label:Retention/Permanent` although the rest of its thread has the label. The tool therefore checks the labels again for the whole thread:
+
+- An `executionRules` search that leaves out a label, anywhere in it, never acts on a thread that has the label on any message. This also works in groups and with `OR`, such as `-{label:Keep label:Retention/Permanent}`.
+- The same goes for `in:inbox`, `-in:inbox` and `-has:userlabels`. Other conditions with a `-`, such as `-from:` or `-is:starred`, still count for single messages only. Use `PROTECTED_SENDERS` and `PROTECTED_LABELS` to keep whole threads.
+- If a search cannot be read, for example because a bracket or quote is missing, the rule does nothing and the log and the preview say so. Write `OR` in capitals. A `classificationRules` search that cannot be read still adds its labels, and the log says so.
+
+**Order of the rules.** A thread gets the labels of every classification rule that finds it. A rule that asks for or leaves out a label of another rule, such as `-label:Retention/*` or `has:nouserlabels`, comes after the others. If two rules share a `taxonomyLabel` but not the `retentionTag`, a thread can get both tags. If one of them finds a thread only after the other has sorted it, the thread is not archived or trashed, and the log and the preview say why. All `trash` rules come before the `archive` rules.
 
 **Threads held for review.** While `TRASH_ENABLED` is `false`, later runs skip a thread with the label `OrganizerBot/Review (retention)`. A new message in the thread ends the hold, as long as the journal still has its row (30 days). When you set `TRASH_ENABLED` to `true`, held threads are checked again: those that are due go to Trash, and the others lose the label. On an existing install, set it to `true` rather than deleting it, or the label stays on.
 
-**Limits.** One run looks at up to 250 threads, and one day at up to 2,000. Previews use at most 20 minutes a day. The next run continues where the last one stopped. Nothing is archived or trashed until the label searches are finished, so a large mailbox can take days to get that far. A thread that could not get all its labels is left alone until it has them.
+**Limits.** One run looks at up to 250 threads, and one day at up to 2,000. Previews use at most 20 minutes a day. The next run continues where the last one stopped. Nothing is archived or trashed until each label search has reached its end, so a large mailbox can take days to get that far. After that, labeling and the other rules take turns. A thread with mail from the last 10 minutes is not archived or trashed yet. A thread that could not get all its labels is left alone until it has them.
 
 ### Preview
 
 While `DRY_RUN` is on, each run fills in the `Plan` tab of a Google Sheet named `OrganizerBot Review - gmail-retention-policy` in your Google Drive. It has one row per thread, with what would change and why. That includes threads that would get a label and then be archived or trashed in the same run.
 
 - A large mailbox takes several runs. Until they have followed every rule to its end, the row of a thread that matches several rules can show the result of only some of them.
-- After you change a rule or a setting, older rows show `out of date` until a run reaches them again. A row stays that way when no rule finds the thread any more.
+- After you change a rule or a setting, older rows show `out of date` until a run reaches them again. A row also gets this status when a rule no longer finds the thread, and keeps it if no other rule does.
+- If the tool cannot be sure, the `Note` column says that the result may differ or that a rule may not apply.
 - The Sheet holds subjects and senders. The tool never shares it.
 
 ### Undo

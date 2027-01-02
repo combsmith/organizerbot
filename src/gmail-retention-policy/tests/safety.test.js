@@ -334,7 +334,8 @@ describe('whole-thread age (AC 3)', () => {
   )
 
   test('reads dates, and an olderThan field first', () => {
-    const date = Date.UTC(2020, 1, 3)
+    // Midnight comes first in the time zone that is 14 hours ahead of UTC.
+    const date = Date.UTC(2020, 1, 2, 10)
     expect(tool.retentionCutoff({ query: 'before:2020/2/3' }, AT).cutoff).toBe(
       date
     )
